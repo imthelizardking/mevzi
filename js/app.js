@@ -1273,28 +1273,68 @@
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
 
-  function createEmptyLogRow(kayitNo) {
+  function createEmptyLogRow(kayitNo, templateRow = null) {
+    if (templateRow) {
+      const t = normalizeLogRow(templateRow);
+      return {
+        rid: `r_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        tarih: t.tarih || todayStr(),
+        saat: '', // Saat intentionally blank on new/copied row
+        kayitNo: String(kayitNo || 1),
+        senaryo: t.senaryo || '',
+        hiz: t.hiz || '',
+        bh: t.bh || '',
+        sistem: t.sistem || '',
+        konfigurasyon: t.konfigurasyon || '',
+        noktaUtm: t.noktaUtm || '',
+        noktaDd: t.noktaDd || '',
+        onceNotlar: t.onceNotlar || '',
+        sonraNotlar: t.sonraNotlar || '',
+        noktaPointId: null,
+        attachments: []
+      };
+    }
     return {
       rid: `r_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
       tarih: todayStr(),
-      saat: nowTimeStr(),
+      saat: '', // Saat intentionally blank by default
       kayitNo: String(kayitNo || 1),
       senaryo: '',
       hiz: '',
+      bh: '',
+      sistem: '',
       konfigurasyon: '',
-      nokta: '',
+      noktaUtm: '',
+      noktaDd: '',
       onceNotlar: '',
       sonraNotlar: '',
-      noktaPointId: null
+      noktaPointId: null,
+      attachments: []
     };
   }
 
   function normalizeLogRow(row) {
-    // Backward-compatibility with v16 rows that used once/sonra
-    if (typeof row.nokta === 'undefined') row.nokta = '';
+    if (typeof row.saat === 'undefined') row.saat = '';
+    if (typeof row.bh === 'undefined') row.bh = '';
+    if (typeof row.sistem === 'undefined') row.sistem = '';
     if (typeof row.onceNotlar === 'undefined') row.onceNotlar = row.once || '';
     if (typeof row.sonraNotlar === 'undefined') row.sonraNotlar = row.sonra || '';
+    if (typeof row.noktaUtm === 'undefined') row.noktaUtm = '';
+    if (typeof row.noktaDd === 'undefined') row.noktaDd = '';
     if (typeof row.noktaPointId === 'undefined') row.noktaPointId = row.oncePointId || null;
+    if (!Array.isArray(row.attachments)) row.attachments = [];
+
+    // Migrate old single `nokta` field into noktaUtm & noktaDd
+    if (row.nokta && !row.noktaUtm && !row.noktaDd) {
+      const res = resolveLogCoordValue(row.nokta);
+      if (res) {
+        const fmt = Geo.formatAll(res.lat, res.lon);
+        row.noktaUtm = fmt.utm ? fmt.utm.formatted : '';
+        row.noktaDd = fmt.dd;
+      } else {
+        row.noktaUtm = row.nokta;
+      }
+    }
     return row;
   }
 
@@ -1307,18 +1347,28 @@
     if (!s) return null;
     const parsed = Geo.parseCoordinate(s, getParseOpts());
     if (parsed) return { lat: parsed.lat, lon: parsed.lon, format: parsed.detectedFormat };
-    // Check if user typed an existing saved point name
     const match = state.points.find((p) => p.nameLower === s.toLowerCase());
     if (match) return { lat: match.lat, lon: match.lon, format: 'NOKTA', existingPoint: match };
     return null;
   }
 
-  async function syncLogRowNoktaToList(log, row) {
-    const resolved = resolveLogCoordValue(row.nokta);
+  function resolveLogRowPoint(row) {
+    return resolveLogCoordValue(row.noktaDd) || resolveLogCoordValue(row.noktaUtm);
+  }
+
+  async function syncLogRowCoord(log, row, sourceField) {
+    // sourceField: 'noktaUtm' | 'noktaDd' | 'both'
+    const rawVal = sourceField === 'noktaUtm'
+      ? row.noktaUtm
+      : (sourceField === 'noktaDd' ? row.noktaDd : (row.noktaDd || row.noktaUtm));
+    const resolved = resolveLogCoordValue(rawVal);
     if (!resolved) return false;
 
+    const fmt = Geo.formatAll(resolved.lat, resolved.lon);
+    row.noktaUtm = fmt.utm ? fmt.utm.formatted : '';
+    row.noktaDd = fmt.dd;
+
     const listName = log.name;
-    // If user referenced an existing point by name, ensure that point also belongs to this log's list
     if (resolved.existingPoint) {
       const ep = resolved.existingPoint;
       const lists = ep.lists || [DB.DEFAULT_LIST];
@@ -1334,6 +1384,8 @@
     const noteParts = [
       row.senaryo,
       row.hiz ? `Hız:${row.hiz}` : '',
+      row.bh ? `B.H.:${row.bh}` : '',
+      row.sistem,
       row.konfigurasyon,
       row.onceNotlar ? `Önce:${row.onceNotlar}` : '',
       row.sonraNotlar ? `Sonra:${row.sonraNotlar}` : ''
@@ -1351,6 +1403,90 @@
     });
     row.noktaPointId = saved.id;
     return true;
+  }
+
+  // Cache object URLs for image thumbnails
+  const thumbUrlCache = new Map();
+
+  async function openAttachmentPreview(attMeta) {
+    const rec = await DB.getAttachment(attMeta.id);
+    if (!rec || !rec.blob) {
+      showToast('Dosya bulunamadı');
+      return;
+    }
+    const url = URL.createObjectURL(rec.blob);
+    if (attMeta.isImage) {
+      $('imgPreviewTitle').textContent = rec.name;
+      $('imgPreviewEl').src = url;
+      const dl = $('imgPreviewDownload');
+      dl.href = url;
+      dl.download = rec.name;
+      $('imgPreviewModal').classList.remove('hidden');
+    } else {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = rec.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+  }
+
+  async function handleLogRowFiles(log, row, files, trEl) {
+    if (!files || !files.length) return;
+    const ocrBadge = trEl.querySelector('.log-att-ocr-badge');
+
+    for (const file of files) {
+      const isImage = file.type && file.type.startsWith('image/');
+      const savedMeta = await DB.saveAttachment({
+        name: file.name,
+        mime: file.type || 'application/octet-stream',
+        size: file.size,
+        blob: file
+      });
+      row.attachments.push({
+        id: savedMeta.id,
+        name: savedMeta.name,
+        mime: savedMeta.mime,
+        size: savedMeta.size,
+        isImage: !!isImage
+      });
+      await persistActiveLog(log);
+
+      // If image attached, run 100% offline OCR to extract coordinate into Nokta UTM & DD!
+      if (isImage) {
+        if (ocrBadge) {
+          ocrBadge.textContent = 'OCR...';
+          ocrBadge.classList.remove('hidden');
+        }
+        try {
+          const ocrRes = await OCR.recognize(file, { threshold: false, invert: false }, (pct) => {
+            if (ocrBadge) ocrBadge.textContent = `OCR %${pct}`;
+          });
+          const candidates = Geo.extractAllCoordinates(ocrRes.text, getParseOpts());
+          if (candidates.length > 0) {
+            const c = candidates[0];
+            const fmt = Geo.formatAll(c.lat, c.lon);
+            row.noktaUtm = fmt.utm ? fmt.utm.formatted : '';
+            row.noktaDd = fmt.dd;
+            await syncLogRowCoord(log, row, 'noktaDd');
+            await persistActiveLog(log);
+            await refreshAllData();
+            showToast(`Görselden koordinat süzüldü: ${row.noktaUtm || row.noktaDd}`);
+          } else {
+            showToast(`Görsel eklendi (koordinat tespit edilmedi)`);
+          }
+        } catch (_) {
+          showToast('Görsel eklendi (OCR atlandı)');
+        } finally {
+          if (ocrBadge) ocrBadge.classList.add('hidden');
+        }
+      } else {
+        showToast(`Dosya eklendi: ${file.name}`);
+      }
+    }
+    renderLogUI();
   }
 
   async function persistActiveLog(log) {
@@ -1398,36 +1534,116 @@
     rows.forEach((rawRow, rowIdx) => {
       const row = normalizeLogRow(rawRow);
       const tr = document.createElement('tr');
-      const noktaIsCoord = !!resolveLogCoordValue(row.nokta);
+      const hasValidCoord = !!resolveLogRowPoint(row);
 
       tr.innerHTML = `
         <td><input type="text" class="log-cell-input" data-field="tarih" value="${escapeHtml(row.tarih)}"></td>
-        <td><input type="text" class="log-cell-input" data-field="saat" value="${escapeHtml(row.saat)}"></td>
+        <td><input type="text" class="log-cell-input" data-field="saat" value="${escapeHtml(row.saat)}" placeholder="SS:DD"></td>
         <td><input type="text" class="log-cell-input" data-field="kayitNo" value="${escapeHtml(row.kayitNo)}"></td>
         <td><input type="text" class="log-cell-input" data-field="senaryo" value="${escapeHtml(row.senaryo)}" placeholder="Senaryo"></td>
         <td><input type="text" class="log-cell-input" data-field="hiz" value="${escapeHtml(row.hiz)}" placeholder="Hız"></td>
+        <td><input type="text" class="log-cell-input" data-field="bh" value="${escapeHtml(row.bh)}" placeholder="B.H."></td>
+        <td><input type="text" class="log-cell-input" data-field="sistem" value="${escapeHtml(row.sistem)}" placeholder="Sistem"></td>
         <td><input type="text" class="log-cell-input" data-field="konfigurasyon" value="${escapeHtml(row.konfigurasyon)}" placeholder="Konfigürasyon"></td>
         <td>
           <div class="log-coord-cell">
-            <input type="text" class="log-cell-input${noktaIsCoord ? ' is-coord' : ''}" data-field="nokta" value="${escapeHtml(row.nokta)}" placeholder="Koordinat / Nokta adı">
-            <button type="button" class="log-fill-btn" data-fill="nokta" title="Aktif koordinatı (UTM) doldur">⌖</button>
+            <input type="text" class="log-cell-input${hasValidCoord && row.noktaUtm ? ' is-coord' : ''}" data-field="noktaUtm" value="${escapeHtml(row.noktaUtm)}" placeholder="UTM / 546715, 4160461">
+            <button type="button" class="log-fill-btn" title="Aktif koordinatı UTM & DD doldur">⌖</button>
           </div>
         </td>
+        <td><input type="text" class="log-cell-input${hasValidCoord && row.noktaDd ? ' is-coord' : ''}" data-field="noktaDd" value="${escapeHtml(row.noktaDd)}" placeholder="39.9255, 32.8662"></td>
         <td><input type="text" class="log-cell-input" data-field="onceNotlar" value="${escapeHtml(row.onceNotlar)}" placeholder="Önce notlar"></td>
         <td><input type="text" class="log-cell-input" data-field="sonraNotlar" value="${escapeHtml(row.sonraNotlar)}" placeholder="Sonra notlar"></td>
-        <td><button type="button" class="log-row-del" title="Satırı sil">×</button></td>
+        <td>
+          <div class="log-att-cell">
+            <label class="log-att-add" title="Görsel (otomatik OCR) veya dosya ekle">
+              📎 Ekle
+              <input type="file" class="log-att-input" multiple hidden>
+            </label>
+            <span class="log-att-ocr-badge hidden"></span>
+          </div>
+        </td>
+        <td>
+          <div class="log-row-actions">
+            ${rowIdx > 0 ? '<button type="button" class="log-row-copy-up" title="Üstteki satırdan doldur (Kayıt No korunur, Saat boş kalır)">↑</button>' : ''}
+            <button type="button" class="log-row-del" title="Satırı sil">×</button>
+          </div>
+        </td>
       `;
 
+      // Render existing attachment chips & async image thumbnails
+      const attCell = tr.querySelector('.log-att-cell');
+      (row.attachments || []).forEach((att, attIdx) => {
+        const chip = document.createElement('span');
+        chip.className = 'log-att-chip';
+
+        if (att.isImage) {
+          const img = document.createElement('img');
+          img.className = 'log-att-thumb';
+          img.alt = att.name;
+          img.title = `${att.name} (önizle)`;
+          img.addEventListener('click', () => openAttachmentPreview(att));
+          chip.appendChild(img);
+
+          if (thumbUrlCache.has(att.id)) {
+            img.src = thumbUrlCache.get(att.id);
+          } else {
+            DB.getAttachment(att.id).then((rec) => {
+              if (rec && rec.blob) {
+                const u = URL.createObjectURL(rec.blob);
+                thumbUrlCache.set(att.id, u);
+                img.src = u;
+              }
+            }).catch(() => {});
+          }
+        }
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'log-att-name';
+        nameEl.textContent = att.name;
+        nameEl.title = att.name;
+        nameEl.addEventListener('click', () => openAttachmentPreview(att));
+        chip.appendChild(nameEl);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'log-att-del';
+        delBtn.textContent = '×';
+        delBtn.title = 'Eki kaldır';
+        delBtn.addEventListener('click', async () => {
+          row.attachments.splice(attIdx, 1);
+          await DB.deleteAttachment(att.id).catch(() => {});
+          await persistActiveLog(log);
+          renderLogUI();
+        });
+        chip.appendChild(delBtn);
+
+        attCell.appendChild(chip);
+      });
+
+      // Attachment file input
+      tr.querySelector('.log-att-input').addEventListener('change', async (e) => {
+        const files = [...(e.target.files || [])];
+        e.target.value = '';
+        await handleLogRowFiles(log, row, files, tr);
+      });
+
+      // Cell change handlers (bidirectional Nokta UTM <-> Nokta DD + auto list sync)
       tr.querySelectorAll('.log-cell-input').forEach((inp) => {
         const field = inp.dataset.field;
         inp.addEventListener('change', async () => {
           row[field] = inp.value.trim();
           let synced = false;
-          if (field === 'nokta') {
-            synced = await syncLogRowNoktaToList(log, row);
-            inp.classList.toggle('is-coord', synced);
-          } else if (row.noktaPointId && (field === 'senaryo' || field === 'hiz' || field === 'konfigurasyon' || field === 'onceNotlar' || field === 'sonraNotlar')) {
-            await syncLogRowNoktaToList(log, row);
+          if (field === 'noktaUtm' || field === 'noktaDd') {
+            synced = await syncLogRowCoord(log, row, field);
+            const utmInp = tr.querySelector('[data-field="noktaUtm"]');
+            const ddInp = tr.querySelector('[data-field="noktaDd"]');
+            if (synced) {
+              if (utmInp) { utmInp.value = row.noktaUtm; utmInp.classList.add('is-coord'); }
+              if (ddInp) { ddInp.value = row.noktaDd; ddInp.classList.add('is-coord'); }
+            }
+          } else if (row.noktaPointId && ['senaryo', 'hiz', 'bh', 'sistem', 'konfigurasyon', 'onceNotlar', 'sonraNotlar'].includes(field)) {
+            await syncLogRowCoord(log, row, 'both');
           }
           await persistActiveLog(log);
           if (synced) {
@@ -1439,26 +1655,48 @@
         });
       });
 
+      // Fill active coordinate into both UTM & DD
       tr.querySelector('.log-fill-btn').addEventListener('click', async () => {
         if (!state.activeCoord) {
           showToast('Aktif koordinat yok');
           return;
         }
         const fmt = Geo.formatAll(state.activeCoord.lat, state.activeCoord.lon);
-        const val = fmt.utm ? fmt.utm.formatted : fmt.dd;
-        row.nokta = val;
-        const inp = tr.querySelector('[data-field="nokta"]');
-        if (inp) {
-          inp.value = val;
-          inp.classList.add('is-coord');
-        }
-        await syncLogRowNoktaToList(log, row);
+        row.noktaUtm = fmt.utm ? fmt.utm.formatted : '';
+        row.noktaDd = fmt.dd;
+        await syncLogRowCoord(log, row, 'noktaDd');
         await persistActiveLog(log);
         await refreshAllData();
+        renderLogUI();
         showToast(`Nokta dolduruldu ve "${log.name}" listesine eklendi`);
       });
 
+      // Copy values from row above (keep current Kayıt No, leave Saat empty)
+      const copyUpBtn = tr.querySelector('.log-row-copy-up');
+      if (copyUpBtn) {
+        copyUpBtn.addEventListener('click', async () => {
+          const prev = normalizeLogRow(rows[rowIdx - 1]);
+          row.tarih = prev.tarih;
+          row.saat = '';
+          row.senaryo = prev.senaryo;
+          row.hiz = prev.hiz;
+          row.bh = prev.bh;
+          row.sistem = prev.sistem;
+          row.konfigurasyon = prev.konfigurasyon;
+          row.noktaUtm = prev.noktaUtm;
+          row.noktaDd = prev.noktaDd;
+          row.onceNotlar = prev.onceNotlar;
+          row.sonraNotlar = prev.sonraNotlar;
+          await persistActiveLog(log);
+          renderLogUI();
+          showToast('Üstteki satırdan dolduruldu (Saat boş bırakıldı)');
+        });
+      }
+
       tr.querySelector('.log-row-del').addEventListener('click', async () => {
+        for (const att of (row.attachments || [])) {
+          await DB.deleteAttachment(att.id).catch(() => {});
+        }
         if (log.rows.length <= 1) {
           log.rows[0] = createEmptyLogRow(1);
         } else {
@@ -1491,17 +1729,17 @@
     const log = getActiveLog();
     if (!log) return;
 
-    // Sheet 1: Log Kayıtları (exact columns + resolved Nokta coordinates)
+    // Sheet 1: Log Kayıtları (all requested columns + MGRS + attachment names)
     const sheet1Rows = [[
-      'Tarih', 'Saat', 'Kayıt No', 'Senaryo', 'Hız', 'Konfigürasyon',
-      'Nokta', 'Önce Notlar', 'Sonra Notlar',
-      'Nokta (UTM)', 'Nokta (DD)', 'Nokta (MGRS)'
+      'Tarih', 'Saat', 'Kayıt No', 'Senaryo', 'Hız', 'B.H.', 'Sistem', 'Konfigürasyon',
+      'Nokta UTM', 'Nokta DD', 'Önce Notlar', 'Sonra Notlar', 'Görsel / Dosya', 'Nokta MGRS'
     ]];
 
     for (const rawRow of (log.rows || [])) {
       const r = normalizeLogRow(rawRow);
-      const c = resolveLogCoordValue(r.nokta);
+      const c = resolveLogRowPoint(r);
       const fmt = c ? Geo.formatAll(c.lat, c.lon) : null;
+      const attNames = (r.attachments || []).map((a) => a.name).join(', ');
 
       sheet1Rows.push([
         r.tarih || '',
@@ -1509,17 +1747,19 @@
         r.kayitNo || '',
         r.senaryo || '',
         r.hiz || '',
+        r.bh || '',
+        r.sistem || '',
         r.konfigurasyon || '',
-        r.nokta || '',
+        r.noktaUtm || (fmt && fmt.utm ? fmt.utm.formattedExact : ''),
+        r.noktaDd || (fmt ? fmt.dd : ''),
         r.onceNotlar || '',
         r.sonraNotlar || '',
-        fmt && fmt.utm ? fmt.utm.formattedExact : '',
-        fmt ? fmt.dd : '',
+        attNames,
         fmt && fmt.mgrs ? fmt.mgrs.formatted : ''
       ]);
     }
 
-    // Sheet 2: All points in this log's list (both from table Nokta column and manually added points)
+    // Sheet 2: All points in this log's list (from Log table + manually added)
     const tablePointIds = new Set();
     (log.rows || []).forEach((rawRow) => {
       const r = normalizeLogRow(rawRow);
@@ -2075,6 +2315,25 @@
       log.rows.push(createEmptyLogRow(maxNo + 1));
       await persistActiveLog(log);
       renderLogUI();
+    });
+
+    $('btnCopyPrevLogRow').addEventListener('click', async () => {
+      const log = getActiveLog();
+      if (!log) return;
+      const maxNo = (log.rows || []).reduce((m, r) => {
+        const n = parseInt(r.kayitNo, 10);
+        return isFinite(n) && n > m ? n : m;
+      }, 0);
+      const lastRow = log.rows && log.rows.length ? log.rows[log.rows.length - 1] : null;
+      log.rows.push(createEmptyLogRow(maxNo + 1, lastRow));
+      await persistActiveLog(log);
+      renderLogUI();
+      showToast(`Satır #${maxNo + 1} üsttekinden kopyalandı (Saat boş)`);
+    });
+
+    $('btnCloseImgPreview').addEventListener('click', () => $('imgPreviewModal').classList.add('hidden'));
+    $('imgPreviewModal').addEventListener('click', (e) => {
+      if (e.target === $('imgPreviewModal')) $('imgPreviewModal').classList.add('hidden');
     });
 
     $('btnNewLog').addEventListener('click', async () => {

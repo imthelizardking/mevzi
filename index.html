@@ -433,16 +433,20 @@
             <table class="log-table" id="logTable">
               <thead>
                 <tr>
-                  <th style="width:94px">Tarih</th>
-                  <th style="width:66px">Saat</th>
-                  <th style="width:72px">Kayıt No</th>
-                  <th>Senaryo</th>
-                  <th style="width:76px">Hız</th>
-                  <th>Konfigürasyon</th>
-                  <th style="min-width:175px">Nokta</th>
-                  <th style="min-width:140px">Önce Notlar</th>
-                  <th style="min-width:140px">Sonra Notlar</th>
-                  <th style="width:34px"></th>
+                  <th style="width:90px">Tarih</th>
+                  <th style="width:62px">Saat</th>
+                  <th style="width:66px">Kayıt No</th>
+                  <th style="min-width:95px">Senaryo</th>
+                  <th style="width:66px">Hız</th>
+                  <th style="width:72px">B.H.</th>
+                  <th style="min-width:90px">Sistem</th>
+                  <th style="min-width:100px">Konfigürasyon</th>
+                  <th style="min-width:165px">Nokta UTM</th>
+                  <th style="min-width:150px">Nokta DD</th>
+                  <th style="min-width:120px">Önce Notlar</th>
+                  <th style="min-width:120px">Sonra Notlar</th>
+                  <th style="min-width:140px">Görsel / Dosya</th>
+                  <th style="width:54px"></th>
                 </tr>
               </thead>
               <tbody id="logTableBody"></tbody>
@@ -450,7 +454,10 @@
           </div>
 
           <div class="log-footer">
-            <button type="button" class="btn btn-secondary btn-sm" id="btnAddLogRow">+ Satır Ekle</button>
+            <div class="log-footer-btns">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnAddLogRow">+ Satır Ekle</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btnCopyPrevLogRow" title="Üstteki satırı kopyala (Kayıt No artar, Saat boş gelir)">+ Üsttekini Kopyala</button>
+            </div>
             <div class="log-sync-info">
               <span id="logSyncBadge" class="muted-note"></span>
               <button type="button" class="btn btn-ghost btn-xs" id="btnAddManualToLogList">+ Bu Listeye Elle Nokta Ekle</button>
@@ -504,6 +511,22 @@
           <button type="button" class="btn btn-ghost btn-sm" id="btnCancelEditPin">İptal</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Attachment Image Preview Modal -->
+  <div id="imgPreviewModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card img-modal-card">
+      <div class="modal-head">
+        <h3 id="imgPreviewTitle">Görsel</h3>
+        <div class="cep-head-actions">
+          <a id="imgPreviewDownload" class="btn btn-secondary btn-xs" download>İndir</a>
+          <button type="button" class="btn btn-ghost btn-xs" id="btnCloseImgPreview">Kapat</button>
+        </div>
+      </div>
+      <div class="img-preview-body">
+        <img id="imgPreviewEl" alt="Ek görsel">
+      </div>
     </div>
   </div>
 

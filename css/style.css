@@ -299,7 +299,121 @@ body.embed-mode .topbar { padding: 6px 10px; }
 .log-table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 860px;
+  min-width: 1380px;
+}
+
+.log-footer-btns {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.log-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.log-row-copy-up {
+  background: transparent;
+  border: none;
+  color: var(--info);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+.log-row-copy-up:hover { background: rgba(56, 189, 248, 0.14); }
+
+.log-att-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.log-att-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.log-att-add:hover { color: var(--text); border-color: var(--info); }
+
+.log-att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #13202d;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 11px;
+  color: var(--text);
+  max-width: 125px;
+}
+
+.log-att-thumb {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 3px;
+  cursor: pointer;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.log-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.log-att-name:hover { color: var(--info); text-decoration: underline; }
+
+.log-att-del {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+}
+.log-att-del:hover { color: var(--danger); }
+
+.log-att-ocr-badge {
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--info);
+}
+
+.img-modal-card {
+  max-width: 780px;
+}
+
+.img-preview-body {
+  text-align: center;
+  background: #070d12;
+  border-radius: 8px;
+  padding: 8px;
+  max-height: 72vh;
+  overflow: auto;
+}
+
+.img-preview-body img {
+  max-width: 100%;
+  max-height: 68vh;
+  object-fit: contain;
+  border-radius: 6px;
 }
 
 .log-table th {

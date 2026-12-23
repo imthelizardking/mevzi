@@ -12,7 +12,7 @@
   'use strict';
 
   const DB_NAME = 'mevzi_db';
-  const DB_VERSION = 3;
+  const DB_VERSION = 4;
   const MAX_HISTORY = 50;
   const DEFAULT_LIST = 'Genel';
   const LS_POINTS_KEY = 'mevzi_points_v1';
@@ -41,6 +41,9 @@
         }
         if (!d.objectStoreNames.contains('logs')) {
           d.createObjectStore('logs', { keyPath: 'id', autoIncrement: true });
+        }
+        if (!d.objectStoreNames.contains('attachments')) {
+          d.createObjectStore('attachments', { keyPath: 'id', autoIncrement: true });
         }
         if (!d.objectStoreNames.contains('history')) {
           d.createObjectStore('history', { keyPath: 'id', autoIncrement: true });
@@ -308,6 +311,40 @@
     await idbTx('logs', 'readwrite', (s) => s.delete(id));
   }
 
+  /* Attachments API (stores arbitrary files & images offline in IndexedDB as Blob) */
+  const memAttachments = new Map();
+
+  async function saveAttachment({ name, mime, size, blob }) {
+    const rec = {
+      name: String(name || 'dosya'),
+      mime: String(mime || 'application/octet-stream'),
+      size: Number(size || (blob && blob.size) || 0),
+      blob,
+      createdAt: Date.now()
+    };
+    if (useFallback) {
+      const id = Date.now() + Math.floor(Math.random() * 10000);
+      rec.id = id;
+      memAttachments.set(id, rec);
+      return { id, name: rec.name, mime: rec.mime, size: rec.size };
+    }
+    const id = await idbTx('attachments', 'readwrite', (s) => s.add(rec));
+    return { id, name: rec.name, mime: rec.mime, size: rec.size };
+  }
+
+  async function getAttachment(id) {
+    if (useFallback) return memAttachments.get(id) || null;
+    return await idbTx('attachments', 'readonly', (s) => s.get(id));
+  }
+
+  async function deleteAttachment(id) {
+    if (useFallback) {
+      memAttachments.delete(id);
+      return;
+    }
+    await idbTx('attachments', 'readwrite', (s) => s.delete(id));
+  }
+
   /* History API */
   async function addHistory({ raw, format, lat, lon }) {
     const entry = {
@@ -495,6 +532,9 @@ ${placemarks}
     getLogs,
     saveLog,
     deleteLog,
+    saveAttachment,
+    getAttachment,
+    deleteAttachment,
     getPoints,
     savePoint,
     deletePoint,

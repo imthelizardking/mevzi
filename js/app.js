@@ -5,6 +5,7 @@
   'use strict';
 
   const Geo = window.MevziGeo;
+  const XLSX = window.MevziXLSX;
   const DB = window.MevziDB;
   const NLP = window.MevziNLP;
   const OCR = window.MevziOCR;
@@ -18,6 +19,8 @@
     myLocation: null, // { lat, lon, accuracyM, manual }
     points: [],
     lists: [],
+    logs: [],
+    activeLogId: null,
     activeListFilter: '__ALL__', // '__ALL__' or listName
     selectedAddLists: [DB.DEFAULT_LIST], // remembered in localStorage
     selectedEditLists: [DB.DEFAULT_LIST],
@@ -1064,6 +1067,7 @@
     renderListsUI();
     renderPointsList();
     populateMeasureSelects();
+    updateLogSyncBadge();
     if (state.map) state.map.setSavedPoints(getVisiblePoints());
   }
 
@@ -1258,6 +1262,302 @@
     pairBadge.classList.remove('hidden');
   }
 
+  /* ==================== LOG KAYDI MODULE ==================== */
+  function todayStr() {
+    const d = new Date();
+    return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+  }
+
+  function nowTimeStr() {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function createEmptyLogRow(kayitNo) {
+    return {
+      rid: `r_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      tarih: todayStr(),
+      saat: nowTimeStr(),
+      kayitNo: String(kayitNo || 1),
+      senaryo: '',
+      hiz: '',
+      konfigurasyon: '',
+      once: '',
+      sonra: '',
+      oncePointId: null,
+      sonraPointId: null
+    };
+  }
+
+  function getActiveLog() {
+    return state.logs.find((l) => l.id === state.activeLogId) || state.logs[0] || null;
+  }
+
+  function resolveLogCoordValue(val) {
+    const s = String(val || '').trim();
+    if (!s) return null;
+    const parsed = Geo.parseCoordinate(s, getParseOpts());
+    if (parsed) return { lat: parsed.lat, lon: parsed.lon, format: parsed.detectedFormat };
+    // Check if user typed an existing saved point name
+    const match = state.points.find((p) => p.nameLower === s.toLowerCase());
+    if (match) return { lat: match.lat, lon: match.lon, format: 'NOKTA', existingPoint: match };
+    return null;
+  }
+
+  async function syncLogRowCoordToList(log, row, side) {
+    // side: 'once' | 'sonra'
+    const rawVal = row[side];
+    const ptIdKey = side === 'once' ? 'oncePointId' : 'sonraPointId';
+    const resolved = resolveLogCoordValue(rawVal);
+
+    if (!resolved) return false;
+
+    const listName = log.name;
+    // If user referenced an existing point by name, ensure that point also belongs to this log's list
+    if (resolved.existingPoint) {
+      const ep = resolved.existingPoint;
+      const lists = ep.lists || [DB.DEFAULT_LIST];
+      if (!lists.includes(listName)) {
+        await DB.savePoint({ ...ep, lists: [...lists, listName] });
+      }
+      row[ptIdKey] = ep.id;
+      return true;
+    }
+
+    const labelSide = side === 'once' ? 'Önce' : 'Sonra';
+    const recNo = String(row.kayitNo || '').trim() || '1';
+    const ptName = `${log.name}-K${recNo}-${labelSide}`;
+    const noteParts = [row.senaryo, row.hiz ? `Hız:${row.hiz}` : '', row.konfigurasyon].filter(Boolean);
+    const color = side === 'once' ? '#38bdf8' : '#22c55e';
+
+    const existing = row[ptIdKey] ? state.points.find((p) => p.id === row[ptIdKey]) : null;
+    const saved = await DB.savePoint({
+      id: existing ? existing.id : undefined,
+      name: existing ? existing.name : ptName,
+      lat: resolved.lat,
+      lon: resolved.lon,
+      note: noteParts.join(' · '),
+      color: existing ? existing.color : color,
+      lists: existing ? [...new Set([...(existing.lists || []), listName])] : [listName]
+    });
+    row[ptIdKey] = saved.id;
+    return true;
+  }
+
+  async function persistActiveLog(log) {
+    const saved = await DB.saveLog(log);
+    const idx = state.logs.findIndex((l) => l.id === saved.id);
+    if (idx >= 0) state.logs[idx] = saved;
+    else state.logs.unshift(saved);
+    state.activeLogId = saved.id;
+    return saved;
+  }
+
+  function updateLogSyncBadge() {
+    const badge = $('logSyncBadge');
+    const log = getActiveLog();
+    if (!badge || !log) return;
+    const ptsInList = state.points.filter((p) => (p.lists || []).includes(log.name));
+    badge.textContent = `Senkron Liste: "${log.name}" · Toplam ${ptsInList.length} nokta (tablo + elle eklenen)`;
+  }
+
+  function renderLogUI() {
+    const sel = $('logSelect');
+    const nameInp = $('logNameInput');
+    const tbody = $('logTableBody');
+    if (!sel || !tbody) return;
+
+    const log = getActiveLog();
+    sel.innerHTML = '';
+    state.logs.forEach((l) => {
+      const opt = document.createElement('option');
+      opt.value = String(l.id);
+      opt.textContent = `${l.name} (${(l.rows || []).length} satır)`;
+      sel.appendChild(opt);
+    });
+    if (log) {
+      sel.value = String(log.id);
+      nameInp.value = log.name;
+    }
+
+    tbody.innerHTML = '';
+    if (!log) return;
+
+    const rows = log.rows && log.rows.length ? log.rows : [createEmptyLogRow(1)];
+    if (!log.rows || !log.rows.length) log.rows = rows;
+
+    rows.forEach((row, rowIdx) => {
+      const tr = document.createElement('tr');
+      const onceIsCoord = !!resolveLogCoordValue(row.once);
+      const sonraIsCoord = !!resolveLogCoordValue(row.sonra);
+
+      tr.innerHTML = `
+        <td><input type="text" class="log-cell-input" data-field="tarih" value="${escapeHtml(row.tarih)}"></td>
+        <td><input type="text" class="log-cell-input" data-field="saat" value="${escapeHtml(row.saat)}"></td>
+        <td><input type="text" class="log-cell-input" data-field="kayitNo" value="${escapeHtml(row.kayitNo)}"></td>
+        <td><input type="text" class="log-cell-input" data-field="senaryo" value="${escapeHtml(row.senaryo)}" placeholder="Senaryo"></td>
+        <td><input type="text" class="log-cell-input" data-field="hiz" value="${escapeHtml(row.hiz)}" placeholder="Hız"></td>
+        <td><input type="text" class="log-cell-input" data-field="konfigurasyon" value="${escapeHtml(row.konfigurasyon)}" placeholder="Konfigürasyon"></td>
+        <td>
+          <div class="log-coord-cell">
+            <input type="text" class="log-cell-input${onceIsCoord ? ' is-coord' : ''}" data-field="once" value="${escapeHtml(row.once)}" placeholder="Koordinat / Nokta">
+            <button type="button" class="log-fill-btn" data-fill="once" title="Aktif koordinatı (UTM) doldur">⌖</button>
+          </div>
+        </td>
+        <td>
+          <div class="log-coord-cell">
+            <input type="text" class="log-cell-input${sonraIsCoord ? ' is-coord' : ''}" data-field="sonra" value="${escapeHtml(row.sonra)}" placeholder="Koordinat / Nokta">
+            <button type="button" class="log-fill-btn" data-fill="sonra" title="Aktif koordinatı (UTM) doldur">⌖</button>
+          </div>
+        </td>
+        <td><button type="button" class="log-row-del" title="Satırı sil">×</button></td>
+      `;
+
+      tr.querySelectorAll('.log-cell-input').forEach((inp) => {
+        const field = inp.dataset.field;
+        inp.addEventListener('change', async () => {
+          row[field] = inp.value.trim();
+          let synced = false;
+          if (field === 'once' || field === 'sonra') {
+            synced = await syncLogRowCoordToList(log, row, field);
+            inp.classList.toggle('is-coord', synced);
+          }
+          await persistActiveLog(log);
+          if (synced) {
+            await refreshAllData();
+            showToast(`"${log.name}" listesine nokta eklendi`);
+          } else {
+            updateLogSyncBadge();
+          }
+        });
+      });
+
+      tr.querySelectorAll('.log-fill-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!state.activeCoord) {
+            showToast('Aktif koordinat yok');
+            return;
+          }
+          const side = btn.dataset.fill;
+          const fmt = Geo.formatAll(state.activeCoord.lat, state.activeCoord.lon);
+          const val = fmt.utm ? fmt.utm.formatted : fmt.dd;
+          row[side] = val;
+          const inp = tr.querySelector(`[data-field="${side}"]`);
+          if (inp) {
+            inp.value = val;
+            inp.classList.add('is-coord');
+          }
+          await syncLogRowCoordToList(log, row, side);
+          await persistActiveLog(log);
+          await refreshAllData();
+          showToast(`${side === 'once' ? 'Önce' : 'Sonra'} dolduruldu ve "${log.name}" listesine eklendi`);
+        });
+      });
+
+      tr.querySelector('.log-row-del').addEventListener('click', async () => {
+        if (log.rows.length <= 1) {
+          log.rows[0] = createEmptyLogRow(1);
+        } else {
+          log.rows.splice(rowIdx, 1);
+        }
+        await persistActiveLog(log);
+        renderLogUI();
+      });
+
+      tbody.appendChild(tr);
+    });
+
+    updateLogSyncBadge();
+  }
+
+  async function initLogs() {
+    state.logs = await DB.getLogs();
+    if (!state.logs.length) {
+      const first = await DB.saveLog({
+        name: `Log-${new Date().toISOString().slice(0, 10)}`,
+        rows: [createEmptyLogRow(1)]
+      });
+      state.logs = [first];
+    }
+    state.activeLogId = state.logs[0].id;
+    renderLogUI();
+  }
+
+  async function exportActiveLogToExcel() {
+    const log = getActiveLog();
+    if (!log) return;
+
+    // Sheet 1: Log Kayıtları (exact requested columns + derived UTM/DD/Distance/Bearing)
+    const sheet1Rows = [[
+      'Tarih', 'Saat', 'Kayıt No', 'Senaryo', 'Hız', 'Konfigürasyon', 'Önce', 'Sonra',
+      'Önce (UTM)', 'Önce (DD)', 'Sonra (UTM)', 'Sonra (DD)',
+      'Mesafe (m)', 'Doğu ΔE (m)', 'Kuzey ΔN (m)', 'Bearing (°)'
+    ]];
+
+    for (const r of (log.rows || [])) {
+      const c1 = resolveLogCoordValue(r.once);
+      const c2 = resolveLogCoordValue(r.sonra);
+      const f1 = c1 ? Geo.formatAll(c1.lat, c1.lon) : null;
+      const f2 = c2 ? Geo.formatAll(c2.lat, c2.lon) : null;
+      const dist = (c1 && c2) ? Geo.distanceAndBearing(c1.lat, c1.lon, c2.lat, c2.lon) : null;
+
+      sheet1Rows.push([
+        r.tarih || '',
+        r.saat || '',
+        r.kayitNo || '',
+        r.senaryo || '',
+        r.hiz || '',
+        r.konfigurasyon || '',
+        r.once || '',
+        r.sonra || '',
+        f1 && f1.utm ? f1.utm.formattedExact : '',
+        f1 ? f1.dd : '',
+        f2 && f2.utm ? f2.utm.formattedExact : '',
+        f2 ? f2.dd : '',
+        dist ? Number(dist.distanceM.toFixed(2)) : '',
+        dist ? Number(dist.eastM.toFixed(2)) : '',
+        dist ? Number(dist.northM.toFixed(2)) : '',
+        dist ? Number(dist.bearingDeg.toFixed(2)) : ''
+      ]);
+    }
+
+    // Sheet 2: All points in this log's list (both from table Önce/Sonra and manually added points)
+    const tablePointIds = new Set();
+    (log.rows || []).forEach((r) => {
+      if (r.oncePointId) tablePointIds.add(r.oncePointId);
+      if (r.sonraPointId) tablePointIds.add(r.sonraPointId);
+    });
+    const listPoints = state.points.filter((p) => (p.lists || []).includes(log.name));
+    const sheet2Rows = [['Nokta Adı', 'Kaynak', 'UTM', 'DD', 'MGRS', 'Not']];
+    for (const p of listPoints) {
+      const fmt = Geo.formatAll(p.lat, p.lon);
+      sheet2Rows.push([
+        p.name,
+        tablePointIds.has(p.id) ? 'Log Tablosu' : 'Elle Eklenen',
+        fmt.utm ? fmt.utm.formattedExact : '',
+        fmt.dd,
+        fmt.mgrs ? fmt.mgrs.formatted : '',
+        p.note || ''
+      ]);
+    }
+
+    const blob = XLSX.createWorkbookBlob([
+      { name: 'Log Kayitlari', rows: sheet1Rows },
+      { name: 'Liste Noktalari', rows: sheet2Rows }
+    ]);
+
+    const slug = log.name.toLowerCase().replace(/[^a-z0-9çğıöşü-]+/gi, '-') || 'log';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mevzi-${slug}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast(`Excel indirildi: ${log.name}.xlsx`);
+  }
+
   /* Initialization */
   async function init() {
     await DB.init();
@@ -1299,6 +1599,8 @@
     });
 
     await Promise.all([refreshAllData(), refreshHistory()]);
+    await initLogs();
+    await refreshAllData();
 
     // Restore last known / manually set location (skip coarse >2km IP guesses)
     const savedLoc = loadSavedMyLocation();
@@ -1736,6 +2038,108 @@
       }
       e.target.value = '';
     });
+
+    // Log Kaydı Controls
+    $('logSelect').addEventListener('change', (e) => {
+      state.activeLogId = Number(e.target.value);
+      renderLogUI();
+    });
+
+    $('logNameInput').addEventListener('change', async () => {
+      const log = getActiveLog();
+      if (!log) return;
+      const oldName = log.name;
+      const newName = $('logNameInput').value.trim();
+      if (!newName || newName === oldName) {
+        $('logNameInput').value = oldName;
+        return;
+      }
+      log.name = newName;
+      await persistActiveLog(log);
+      // Also attach points that were in oldName list to newName list so nothing is lost
+      for (const p of state.points) {
+        if ((p.lists || []).includes(oldName) && !(p.lists || []).includes(newName)) {
+          await DB.savePoint({ ...p, lists: [...p.lists, newName] });
+        }
+      }
+      await refreshAllData();
+      renderLogUI();
+      showToast(`Log adı "${newName}" olarak güncellendi`);
+    });
+
+    $('btnAddLogRow').addEventListener('click', async () => {
+      const log = getActiveLog();
+      if (!log) return;
+      const maxNo = (log.rows || []).reduce((m, r) => {
+        const n = parseInt(r.kayitNo, 10);
+        return isFinite(n) && n > m ? n : m;
+      }, 0);
+      log.rows.push(createEmptyLogRow(maxNo + 1));
+      await persistActiveLog(log);
+      renderLogUI();
+    });
+
+    $('btnNewLog').addEventListener('click', async () => {
+      const base = `Log-${new Date().toISOString().slice(0, 10)}`;
+      let candidate = base;
+      let idx = 2;
+      while (state.logs.some((l) => l.name.toLowerCase() === candidate.toLowerCase())) {
+        candidate = `${base}-${idx++}`;
+      }
+      const created = await DB.saveLog({
+        name: candidate,
+        rows: [createEmptyLogRow(1)]
+      });
+      state.logs.unshift(created);
+      state.activeLogId = created.id;
+      await refreshAllData();
+      renderLogUI();
+      $('logNameInput').focus();
+      $('logNameInput').select();
+      showToast(`Yeni log oluşturuldu: ${created.name}`);
+    });
+
+    $('btnDeleteLog').addEventListener('click', async () => {
+      const log = getActiveLog();
+      if (!log) return;
+      await DB.deleteLog(log.id);
+      state.logs = state.logs.filter((l) => l.id !== log.id);
+      if (!state.logs.length) {
+        await initLogs();
+      } else {
+        state.activeLogId = state.logs[0].id;
+        renderLogUI();
+      }
+      showToast(`Log silindi: ${log.name}`);
+    });
+
+    $('btnShowLogList').addEventListener('click', () => {
+      const log = getActiveLog();
+      if (!log) return;
+      state.activeListFilter = log.name;
+      activateTab('points');
+      renderListsUI();
+      renderPointsList();
+      if (state.map) {
+        state.map.setSavedPoints(getVisiblePoints());
+        state.map.fitPoints();
+      }
+      if (isMobileLayout()) openMobileDrawer('drawerRight');
+      showToast(`"${log.name}" listesi gösteriliyor`);
+    });
+
+    $('btnAddManualToLogList').addEventListener('click', () => {
+      const log = getActiveLog();
+      if (!log) return;
+      state.selectedAddLists = [log.name];
+      saveLastSelectedLists(state.selectedAddLists);
+      renderAddListsPicker();
+      if (isMobileLayout()) openMobileDrawer('drawerLeft');
+      $('pointNameInput').focus();
+      showToast(`Nokta Ekle listesi "${log.name}" seçildi`);
+    });
+
+    $('btnExportLogXlsx').addEventListener('click', exportActiveLogToExcel);
 
     // Help Modal
     $('btnHelp').addEventListener('click', () => $('helpModal').classList.remove('hidden'));

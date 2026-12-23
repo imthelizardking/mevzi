@@ -1,10 +1,11 @@
-const CACHE_NAME = 'mevzi-offline-v15';
+const CACHE_NAME = 'mevzi-offline-v16';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './css/style.css',
   './js/geo.js',
+  './js/xlsx.js',
   './js/db.js',
   './js/nlp.js',
   './js/ocr.js',

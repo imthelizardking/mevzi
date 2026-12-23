@@ -12,11 +12,12 @@
   'use strict';
 
   const DB_NAME = 'mevzi_db';
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
   const MAX_HISTORY = 50;
   const DEFAULT_LIST = 'Genel';
   const LS_POINTS_KEY = 'mevzi_points_v1';
   const LS_LISTS_KEY = 'mevzi_lists_v1';
+  const LS_LOGS_KEY = 'mevzi_logs_v1';
   const LS_HISTORY_KEY = 'mevzi_history_v1';
 
   let db = null;
@@ -37,6 +38,9 @@
         }
         if (!d.objectStoreNames.contains('lists')) {
           d.createObjectStore('lists', { keyPath: 'name' });
+        }
+        if (!d.objectStoreNames.contains('logs')) {
+          d.createObjectStore('logs', { keyPath: 'id', autoIncrement: true });
         }
         if (!d.objectStoreNames.contains('history')) {
           d.createObjectStore('history', { keyPath: 'id', autoIncrement: true });
@@ -253,6 +257,57 @@
     await idbTx('points', 'readwrite', (s) => s.delete(id));
   }
 
+  /* Logs API (each log session has its own rows & synced list name) */
+  async function getLogs() {
+    let items;
+    if (useFallback) {
+      items = lsRead(LS_LOGS_KEY, []);
+    } else {
+      items = await idbTx('logs', 'readonly', (s) => s.getAll());
+    }
+    return items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  async function saveLog(logObj) {
+    const now = Date.now();
+    const cleanName = String(logObj.name || '').trim() || `Log-${new Date().toISOString().slice(0, 10)}`;
+    const record = {
+      name: cleanName,
+      rows: Array.isArray(logObj.rows) ? logObj.rows : [],
+      createdAt: logObj.createdAt || now,
+      updatedAt: now
+    };
+    if (logObj.id) record.id = logObj.id;
+
+    // Ensure a matching list exists with the log's name
+    await createList(cleanName).catch(() => {});
+
+    if (useFallback) {
+      let arr = lsRead(LS_LOGS_KEY, []);
+      if (record.id) {
+        arr = arr.map((x) => (x.id === record.id ? record : x));
+      } else {
+        record.id = Date.now() + Math.floor(Math.random() * 1000);
+        arr.push(record);
+      }
+      lsWrite(LS_LOGS_KEY, arr);
+      return record;
+    }
+
+    const newId = await idbTx('logs', 'readwrite', (s) => s.put(record));
+    record.id = newId;
+    return record;
+  }
+
+  async function deleteLog(id) {
+    if (useFallback) {
+      const arr = lsRead(LS_LOGS_KEY, []).filter((x) => x.id !== id);
+      lsWrite(LS_LOGS_KEY, arr);
+      return;
+    }
+    await idbTx('logs', 'readwrite', (s) => s.delete(id));
+  }
+
   /* History API */
   async function addHistory({ raw, format, lat, lon }) {
     const entry = {
@@ -437,6 +492,9 @@ ${placemarks}
     getLists,
     createList,
     deleteList,
+    getLogs,
+    saveLog,
+    deleteLog,
     getPoints,
     savePoint,
     deletePoint,

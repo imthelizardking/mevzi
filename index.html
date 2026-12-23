@@ -289,9 +289,10 @@
         </div>
         <!-- Mobile Drawer Dock -->
         <div class="mobile-drawer-dock" id="mobileDrawerDock">
-          <button type="button" class="dock-btn" data-open-drawer="drawerLeft">⌖ Ekle / OCR</button>
-          <button type="button" class="dock-btn" data-open-drawer="drawerRight">📍 Noktalar (<span id="dockPointsCount">0</span>)</button>
-          <button type="button" class="dock-btn" data-open-drawer="drawerMeasure">📏 Hesap / Çıktı</button>
+          <button type="button" class="dock-btn" data-open-drawer="drawerLeft">⌖ Ekle</button>
+          <button type="button" class="dock-btn" data-open-drawer="drawerRight">📍 Nokta (<span id="dockPointsCount">0</span>)</button>
+          <button type="button" class="dock-btn" data-open-drawer="drawerMeasure">📏 Hesap</button>
+          <button type="button" class="dock-btn" data-open-drawer="drawerLogs">📋 Log</button>
         </div>
       </section>
 
@@ -405,6 +406,57 @@
           <div id="mGridSub" class="muted-note measure-grid-note hidden"></div>
         </section>
       </div>
+
+      <!-- Bottom Full-Width Section on Desktop | Slide-Over Drawer on Mobile: Log Kaydı -->
+      <div id="drawerLogs" class="mobile-drawer drawer-bottom" aria-label="Log Kaydı">
+        <div class="drawer-mobile-head">
+          <strong>📋 Log Kaydı</strong>
+          <button type="button" class="btn btn-ghost btn-xs drawer-close-btn">✕ Harita</button>
+        </div>
+
+        <section class="panel log-panel" id="panelLogs">
+          <div class="log-header">
+            <div class="log-title-group">
+              <h2>Log Kaydı</h2>
+              <select id="logSelect" class="log-select" title="Kayıtlı log seç"></select>
+              <input type="text" id="logNameInput" class="log-name-input" placeholder="Log / Liste adı..." maxlength="40" title="Log adı (aynı isimde Liste otomatik oluşur)">
+            </div>
+            <div class="log-header-actions">
+              <button type="button" class="btn btn-secondary btn-xs" id="btnNewLog">+ Yeni Log</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnShowLogList" title="Bu logun listesini Noktalar ve Haritada göster">Listede Göster</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btnExportLogXlsx">📊 Excel İndir (.xlsx)</button>
+              <button type="button" class="btn btn-danger btn-xs" id="btnDeleteLog" title="Aktif logu sil">Sil</button>
+            </div>
+          </div>
+
+          <div class="log-table-wrap">
+            <table class="log-table" id="logTable">
+              <thead>
+                <tr>
+                  <th style="width:96px">Tarih</th>
+                  <th style="width:70px">Saat</th>
+                  <th style="width:74px">Kayıt No</th>
+                  <th>Senaryo</th>
+                  <th style="width:82px">Hız</th>
+                  <th>Konfigürasyon</th>
+                  <th style="min-width:175px">Önce</th>
+                  <th style="min-width:175px">Sonra</th>
+                  <th style="width:34px"></th>
+                </tr>
+              </thead>
+              <tbody id="logTableBody"></tbody>
+            </table>
+          </div>
+
+          <div class="log-footer">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnAddLogRow">+ Satır Ekle</button>
+            <div class="log-sync-info">
+              <span id="logSyncBadge" class="muted-note"></span>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnAddManualToLogList">+ Bu Listeye Elle Nokta Ekle</button>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 
@@ -484,6 +536,7 @@
   <!-- 100% Local Scripts (Zero CDN) -->
   <script src="./assets/tesseract/tesseract.min.js"></script>
   <script src="./js/geo.js"></script>
+  <script src="./js/xlsx.js"></script>
   <script src="./js/db.js"></script>
   <script src="./js/nlp.js"></script>
   <script src="./js/ocr.js"></script>

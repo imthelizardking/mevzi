@@ -234,6 +234,162 @@ body.embed-mode .topbar { padding: 6px 10px; }
   grid-row: 5;
 }
 
+#panelLogs {
+  grid-column: 1 / -1;
+  grid-row: 6;
+}
+
+/* Log Kaydı Panel */
+.log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.log-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.log-title-group h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.log-select,
+.log-name-input {
+  background: #0c141c;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: var(--mono);
+  outline: none;
+}
+
+.log-name-input {
+  width: 190px;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.log-name-input:focus,
+.log-select:focus { border-color: var(--accent); }
+
+.log-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.log-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0c141c;
+}
+
+.log-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 860px;
+}
+
+.log-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: #13202d;
+  padding: 7px 6px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.log-table td {
+  padding: 4px;
+  border-bottom: 1px solid rgba(37, 58, 77, 0.55);
+  vertical-align: middle;
+}
+
+.log-table tr:last-child td {
+  border-bottom: none;
+}
+
+.log-cell-input {
+  width: 100%;
+  background: #091017;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 5px 6px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.log-cell-input:focus {
+  border-color: var(--accent);
+  background: #0e1822;
+}
+
+.log-cell-input.is-coord {
+  border-color: rgba(34, 197, 94, 0.48);
+  color: #dcfce7;
+}
+
+.log-coord-cell {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.log-fill-btn {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--info);
+  border-radius: 4px;
+  padding: 3px 5px;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.log-fill-btn:hover { border-color: var(--info); }
+
+.log-row-del {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 15px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.log-row-del:hover { color: var(--danger); background: rgba(248, 113, 113, 0.12); }
+
+.log-footer {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.log-sync-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .pin-box-flat {
   margin-top: 0;
   padding: 0;

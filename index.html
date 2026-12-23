@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0b1219">
+  <meta name="description" content="mevzi — Koordinat Dönüştürücü, Foto OCR, Çoklu Liste, CEP50 ve Taktik Grid Harita">
+  <title>mevzi</title>
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <link rel="apple-touch-icon" href="./assets/icon-192.png">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">⌖</span>
+        <h1>mevzi</h1>
+      </div>
+      <div class="topbar-right">
+        <button class="btn btn-ghost btn-sm" id="btnHelp" title="Komut rehberi">Komutlar (?)</button>
+      </div>
+    </header>
+
+    <!-- Persistent Current Location Bar (No GPS/Seç clutter; default copy = UTM) -->
+    <section class="my-loc-bar" id="myLocationBar">
+      <div class="my-loc-info">
+        <span class="loc-dot" id="myLocDot" aria-hidden="true"></span>
+        <span class="my-loc-title">Konumum:</span>
+        <code class="my-loc-coords" id="myLocText">Belirlenmedi (Haritadan "Konum Seç")</code>
+        <span class="my-loc-meta hidden" id="myLocMeta"></span>
+      </div>
+      <div class="my-loc-actions">
+        <button type="button" class="btn btn-ghost btn-xs hidden" id="btnLocCopy" title="UTM koordinatını kopyala">Kopyala (UTM)</button>
+        <button type="button" class="btn btn-ghost btn-xs hidden" id="btnLocFocus" title="Haritada konumuma odaklan">Odakla</button>
+        <button type="button" class="btn btn-danger btn-xs hidden" id="btnLocClear" title="Konum işaretini sil">×</button>
+      </div>
+    </section>
+
+    <!-- Workspace Layout (Desktop: Left=Nokta Ekle+Listeler, Right=Harita, Bottom=Kompakt Çıktılar+İki Nokta | Mobile: Full-screen Map + Drawers) -->
+    <div class="workspace-grid">
+      <!-- Left Slide-Over Drawer on Mobile -->
+      <div id="drawerLeft" class="mobile-drawer drawer-left" aria-label="Komut ve Nokta Ekle">
+        <div class="drawer-mobile-head">
+          <strong>⌖ Komut · OCR · Nokta Ekle</strong>
+          <button type="button" class="btn btn-ghost btn-xs drawer-close-btn">✕ Harita</button>
+        </div>
+
+        <!-- Primary Command & Coordinate Input -->
+        <section class="panel input-panel" id="panelInput">
+          <form id="cmdForm" class="cmd-row" autocomplete="off">
+            <input
+              type="text"
+              id="cmdInput"
+              class="cmd-input"
+              placeholder="Koordinat veya komut: 39.9255 32.8662 | 546715, 4160461 | pinle tepe1 ... | tepe1 ile tepe2 mesafe"
+              spellcheck="false"
+            >
+            <button type="submit" class="btn btn-primary" id="btnRun">Çevir / Çalıştır</button>
+          </form>
+
+          <!-- Photo OCR Bar (No Camera button) -->
+          <div class="ocr-bar" id="ocrDropZone">
+            <div class="ocr-actions">
+              <label class="btn btn-secondary btn-sm file-btn">
+                Fotoğraf Seç (OCR)
+                <input type="file" id="ocrFileInput" accept="image/*" hidden>
+              </label>
+              <span class="ocr-hint">veya sürükle-bırak / <code>Ctrl+V</code> yapıştır</span>
+            </div>
+
+            <div id="ocrProgressWrap" class="ocr-progress hidden">
+              <div class="progress-track"><div class="progress-fill" id="ocrProgressBar"></div></div>
+              <span id="ocrStatusText">Hazırlanıyor...</span>
+            </div>
+
+            <div id="ocrResultWrap" class="ocr-result hidden">
+              <div class="ocr-result-grid">
+                <img id="ocrPreviewImg" class="ocr-preview" alt="İşlenen görsel">
+                <div class="ocr-text-col">
+                  <div class="ocr-text-header">
+                    <span>Okunan Metin (düzenlenebilir) <small id="ocrConf"></small></span>
+                    <button type="button" class="btn btn-primary btn-xs" id="btnParseOcrText">Metinden Koordinat Al</button>
+                  </div>
+                  <textarea id="ocrTextArea" rows="3" spellcheck="false"></textarea>
+                  <div id="ocrCandidates" class="ocr-candidates"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Command Feedback / Calc Output Banner -->
+          <div id="cmdOutput" class="cmd-output hidden"></div>
+        </section>
+
+        <!-- Primary Left Top Panel on Desktop: Nokta Ekle -->
+        <section class="panel add-point-panel" id="panelAddPoint">
+          <form id="savePointForm" class="pin-box pin-box-flat">
+            <div class="pin-box-head">
+              <h2>Nokta Ekle <small>(Her Format · Çoklu Liste)</small></h2>
+              <div class="pin-head-actions">
+                <label class="btn btn-secondary btn-xs file-btn" title="Fotoğraftan koordinat okuyup kutuya doldur">
+                  📷 Foto Oku
+                  <input type="file" id="pinPhotoInput" accept="image/*" hidden>
+                </label>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnToggleBatchPin">Toplu Ekle</button>
+              </div>
+            </div>
+            <div class="pin-row">
+              <input type="text" id="pointNameInput" placeholder="Nokta adı (ör. Tepe-1)" maxlength="48" required>
+              <input type="text" id="pointCoordInput" placeholder="Koordinat (546715, 4160461 | DD | UTM | MGRS)" spellcheck="false">
+              <select id="defaultUtmZone" class="zone-select" title="Zone yazılmayan UTM koordinatlar için varsayılan dilim">
+                <option value="35N">35N</option>
+                <option value="36N" selected>36N</option>
+                <option value="37N">37N</option>
+                <option value="38N">38N</option>
+                <option value="34N">34N</option>
+                <option value="39N">39N</option>
+              </select>
+            </div>
+            <div id="pinOcrStatus" class="pin-ocr-status hidden"></div>
+
+            <!-- Multi-list selector (remembers last selection) -->
+            <div class="multi-list-row">
+              <span class="multi-list-lbl">Listeler:</span>
+              <div id="addPointListsPicker" class="multi-list-picker"></div>
+            </div>
+
+            <div class="pin-row">
+              <input type="text" id="pointNoteInput" placeholder="Not (opsiyonel)" maxlength="100">
+              <div class="color-picker" id="pinColorPicker" title="Nokta rengi">
+                <button type="button" class="color-dot active" data-color="#eab308" style="background:#eab308" aria-label="Sarı"></button>
+                <button type="button" class="color-dot" data-color="#ef4444" style="background:#ef4444" aria-label="Kırmızı"></button>
+                <button type="button" class="color-dot" data-color="#22c55e" style="background:#22c55e" aria-label="Yeşil"></button>
+                <button type="button" class="color-dot" data-color="#38bdf8" style="background:#38bdf8" aria-label="Mavi"></button>
+                <button type="button" class="color-dot" data-color="#f97316" style="background:#f97316" aria-label="Turuncu"></button>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">Nokta Ekle</button>
+            </div>
+          </form>
+
+          <!-- Batch Add Box -->
+          <div id="batchPinWrap" class="batch-pin hidden">
+            <small class="muted-note">Her satıra <code>İsim: Koordinat</code> (DD, UTM, Zone'suz UTM, DMS veya MGRS) yazın — yukarıda seçili listelere eklenir:</small>
+            <textarea id="batchPinArea" rows="4" spellcheck="false" placeholder="Atis-1: 39.9255, 32.8662&#10;Atis-2: 546715, 4160461&#10;Atis-3: 35T PF 66402 41951"></textarea>
+            <div class="batch-pin-actions">
+              <button type="button" class="btn btn-primary btn-xs" id="btnRunBatchPin">Hepsini Ekle</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnCloseBatchPin">Kapat</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Slide-Over Drawer on Mobile | Primary Left Main Panel on Desktop (Noktalar / Listeler / CEP50) -->
+      <div id="drawerRight" class="mobile-drawer drawer-right" aria-label="Noktalar ve Listeler">
+        <div class="drawer-mobile-head">
+          <strong>📍 Noktalar · Listeler · CEP50</strong>
+          <button type="button" class="btn btn-ghost btn-xs drawer-close-btn">✕ Harita</button>
+        </div>
+
+        <section class="panel db-panel" id="panelDb">
+          <div class="tabs-header">
+            <div class="tabs">
+              <button type="button" class="tab active" data-tab="points">Noktalar (<span id="pointsCount">0</span>)</button>
+              <button type="button" class="tab" data-tab="history">Geçmiş (<span id="historyCount">0</span>)</button>
+              <button type="button" class="tab" data-tab="backup">Dışa Aktar / Yedek</button>
+            </div>
+            <input type="search" id="dbSearchInput" class="db-search" placeholder="Noktalarda ara...">
+          </div>
+
+          <div id="tab-points" class="tab-body active">
+            <!-- Lists Filter & Create Bar -->
+            <div class="lists-toolbar">
+              <div id="listsBar" class="lists-bar"></div>
+              <form id="newListForm" class="new-list-form">
+                <input type="text" id="newListInput" placeholder="Yeni liste adı..." maxlength="32">
+                <button type="submit" class="btn btn-secondary btn-xs">+ Liste Ekle</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnQuickExport" title="Seçili listeyi KML / CSV / JSON dışa aktar">⬇ Dışa Aktar</button>
+              </form>
+            </div>
+
+            <!-- Selection & CEP50 Bar -->
+            <div class="cep-toolbar">
+              <div class="cep-sel-btns">
+                <button type="button" class="btn btn-ghost btn-xs" id="btnSelectAllVisible">Görünürleri Seç</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnClearSelection">Temizle</button>
+                <span class="cep-sel-count">Seçili: <strong id="selectedCount">0</strong></span>
+              </div>
+              <div class="cep-run-controls">
+                <select id="cepCenterSelect" class="cep-select" title="CEP50 referans merkezi"></select>
+                <button type="button" class="btn btn-cep btn-xs" id="btnCalcCep50">CEP50 Hesapla</button>
+                <button type="button" class="btn btn-ghost btn-xs hidden" id="btnClearCepOverlay">CEP Kaldır</button>
+              </div>
+            </div>
+
+            <!-- CEP50 Result Panel -->
+            <div id="cepResultBox" class="cep-result-box hidden">
+              <div class="cep-result-head">
+                <strong id="cepResultTitle">CEP50 Analizi</strong>
+                <div class="cep-head-actions">
+                  <button type="button" class="btn btn-secondary btn-xs mobile-only-btn" id="btnCepShowMap">Haritada Gör</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btnCloseCepBox">Gizle</button>
+                </div>
+              </div>
+              <div class="metrics-grid">
+                <div class="metric-card metric-cep">
+                  <span class="metric-label">CEP50 (%50 Dairesel Hata)</span>
+                  <strong class="metric-val" id="cepValMain">—</strong>
+                  <small class="metric-sub" id="cepValSub">—</small>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">MPI (Ortalama Nokta)</span>
+                  <strong class="metric-val cep-mono-sm" id="cepMpiVal">—</strong>
+                  <small class="metric-sub" id="cepMpiSub">—</small>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">R95 · DRMS</span>
+                  <strong class="metric-val" id="cepR95Val">—</strong>
+                  <small class="metric-sub" id="cepSigmaSub">—</small>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label" id="cepExtraLabel">Ort. / Max Sapma</span>
+                  <strong class="metric-val" id="cepExtraVal">—</strong>
+                  <small class="metric-sub" id="cepExtraSub">—</small>
+                </div>
+              </div>
+            </div>
+
+            <div id="pointsList" class="records-list"></div>
+          </div>
+
+          <div id="tab-history" class="tab-body">
+            <div class="history-actions">
+              <button type="button" class="btn btn-ghost btn-xs" id="btnClearHistory">Geçmişi Temizle</button>
+            </div>
+            <div id="historyList" class="records-list"></div>
+          </div>
+
+          <div id="tab-backup" class="tab-body">
+            <div class="export-scope-row">
+              <label for="exportListSelect" class="multi-list-lbl">Dışa Aktarılacak Liste:</label>
+              <select id="exportListSelect" class="cep-select"></select>
+            </div>
+            <div class="backup-bar">
+              <button type="button" class="btn btn-primary btn-sm" id="btnExportKml">KML İndir (Google Maps / Earth)</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnExportCsv">CSV İndir (Google My Maps / Excel)</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnExportJson">JSON Yedek İndir</button>
+              <label class="btn btn-ghost btn-sm file-btn">
+                JSON Yedek Yükle
+                <input type="file" id="importJsonInput" accept="application/json,.json" hidden>
+              </label>
+            </div>
+            <p class="muted-note"><code>.kml</code> dosyası Google My Maps, Google Earth, ATAK ve OsmAnd ile doğrudan uyumludur. Veriler cihazda (<code>IndexedDB</code>) saklanır.</p>
+          </div>
+        </section>
+      </div>
+
+      <!-- Map Panel (Desktop: right column spanning Nokta Ekle + Listeler | Mobile: full-screen base canvas) -->
+      <section class="panel map-panel" id="panelMap">
+        <div class="panel-header">
+          <h2>Çevresel Harita <small>(Vektör + Grid)</small></h2>
+          <div class="map-controls">
+            <button type="button" class="btn btn-secondary btn-xs" id="btnMapMeasure" title="Çok noktalı mesafe ölçümü">📏 Ölç</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnMapSetLoc" title="Haritada tıklayarak Konumum noktasını işaretle">Konum Seç</button>
+            <select id="mapGridMode" class="grid-select" title="Harita Grid Modu">
+              <option value="auto" selected>Grid: Oto</option>
+              <option value="utm">Grid: UTM (m)</option>
+              <option value="deg">Grid: Derece</option>
+              <option value="off">Grid: Kapalı</option>
+            </select>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnMapZoomIn" title="Yakınlaş (2x)">+</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnMapZoomOut" title="Uzaklaş">−</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnMapFitPins" title="Tüm noktaları ekrana sığdır">Noktalar</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnMapTR" title="Türkiye görünümü">TR</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnMapWorld" title="Dünya görünümü">Dünya</button>
+          </div>
+        </div>
+        <div class="map-container">
+          <canvas id="offlineMapCanvas"></canvas>
+        </div>
+        <div id="mapMeasureBar" class="map-measure-bar hidden">
+          <div id="mapMeasureSummary" class="map-measure-summary">Ölçüm için haritada noktalara tıklayın.</div>
+          <div class="map-measure-actions">
+            <button type="button" class="btn btn-ghost btn-xs" id="btnMeasureUndo">Geri Al</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnMeasureClear">Temizle</button>
+            <button type="button" class="btn btn-primary btn-xs" id="btnMeasureDone">Bitir</button>
+          </div>
+        </div>
+        <!-- Mobile Drawer Dock -->
+        <div class="mobile-drawer-dock" id="mobileDrawerDock">
+          <button type="button" class="dock-btn" data-open-drawer="drawerLeft">⌖ Ekle / OCR</button>
+          <button type="button" class="dock-btn" data-open-drawer="drawerRight">📍 Noktalar (<span id="dockPointsCount">0</span>)</button>
+          <button type="button" class="dock-btn" data-open-drawer="drawerMeasure">📏 Hesap / Çıktı</button>
+        </div>
+      </section>
+
+      <!-- Bottom Slide-Over Drawer on Mobile | Secondary Bottom Section on Desktop (Compact Coordinate Outputs + Two-Point Metrics) -->
+      <div id="drawerMeasure" class="mobile-drawer drawer-bottom" aria-label="Koordinat Çıktıları ve İki Nokta Hesapla">
+        <div class="drawer-mobile-head">
+          <strong>📏 Çıktılar &amp; İki Nokta Hesapla</strong>
+          <button type="button" class="btn btn-ghost btn-xs drawer-close-btn">✕ Harita</button>
+        </div>
+
+        <!-- Compact Coordinate Outputs (Moved Down, Smaller, UTM First) -->
+        <section class="panel results-panel compact-results" id="panelResults">
+          <div class="panel-header compact-head">
+            <h2>Koordinat Çıktıları</h2>
+            <span class="badge badge-format hidden" id="detectedBadge">-</span>
+          </div>
+
+          <div id="coordNote" class="coord-note hidden"></div>
+
+          <div class="compact-format-grid" id="formatList">
+            <div class="format-row format-row-sm" data-fmt="UTM">
+              <div class="fmt-meta">
+                <span class="fmt-label">UTM (Varsayılan)</span>
+                <code class="fmt-val" id="outUTM">—</code>
+                <small class="fmt-sub" id="outUTMSub"></small>
+              </div>
+              <button class="btn btn-ghost btn-xs copy-btn" data-target="outUTM">Kopyala</button>
+            </div>
+
+            <div class="format-row format-row-sm" data-fmt="DD">
+              <div class="fmt-meta">
+                <span class="fmt-label">DD</span>
+                <code class="fmt-val" id="outDD">—</code>
+              </div>
+              <button class="btn btn-ghost btn-xs copy-btn" data-target="outDD">Kopyala</button>
+            </div>
+
+            <div class="format-row format-row-sm" data-fmt="MGRS">
+              <div class="fmt-meta">
+                <span class="fmt-label">MGRS</span>
+                <code class="fmt-val" id="outMGRS">—</code>
+              </div>
+              <button class="btn btn-ghost btn-xs copy-btn" data-target="outMGRS">Kopyala</button>
+            </div>
+
+            <div class="format-row format-row-sm" data-fmt="DMS">
+              <div class="fmt-meta">
+                <span class="fmt-label">DMS</span>
+                <code class="fmt-val" id="outDMS">—</code>
+              </div>
+              <button class="btn btn-ghost btn-xs copy-btn" data-target="outDMS">Kopyala</button>
+            </div>
+
+            <div class="format-row format-row-sm" data-fmt="DDM">
+              <div class="fmt-meta">
+                <span class="fmt-label">DDM</span>
+                <code class="fmt-val" id="outDDM">—</code>
+              </div>
+              <button class="btn btn-ghost btn-xs copy-btn" data-target="outDDM">Kopyala</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Two-Point Metrics Calculator -->
+        <section class="panel measure-panel" id="panelMeasure">
+          <div class="panel-header">
+            <h2>İki Nokta Hesapla <small>(Mesafe · Doğu · Kuzey · Bearing)</small></h2>
+            <span class="badge badge-format hidden" id="measurePairBadge">—</span>
+          </div>
+
+          <form id="measureForm" class="measure-controls">
+            <div class="measure-endpoint">
+              <label for="selPointA">Başlangıç (A)</label>
+              <select id="selPointA"></select>
+              <input type="text" id="manualPointA" class="hidden" placeholder="A koordinatı (DD / UTM / 546715, 4160461)" spellcheck="false">
+            </div>
+
+            <button type="button" class="btn btn-ghost btn-sm swap-btn" id="btnSwapAB" title="A ve B'yi ters çevir">⇄</button>
+
+            <div class="measure-endpoint">
+              <label for="selPointB">Hedef (B)</label>
+              <select id="selPointB"></select>
+              <input type="text" id="manualPointB" class="hidden" placeholder="B koordinatı (DD / UTM / 546715, 4160461)" spellcheck="false">
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-sm measure-go">Hesapla</button>
+          </form>
+
+          <div id="metricsGrid" class="metrics-grid">
+            <div class="metric-card">
+              <span class="metric-label">Mesafe</span>
+              <strong class="metric-val" id="mDist">—</strong>
+              <small class="metric-sub" id="mDistSub">&nbsp;</small>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Doğu Mesafe (ΔE)</span>
+              <strong class="metric-val" id="mEast">—</strong>
+              <small class="metric-sub" id="mEastSub">+ Doğu / − Batı</small>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Kuzey Mesafe (ΔN)</span>
+              <strong class="metric-val" id="mNorth">—</strong>
+              <small class="metric-sub" id="mNorthSub">+ Kuzey / − Güney</small>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Bearing (Kerteriz)</span>
+              <strong class="metric-val" id="mBearing">—</strong>
+              <small class="metric-sub" id="mBearingSub">Derece · 6400 Milyem</small>
+            </div>
+          </div>
+          <div id="mGridSub" class="muted-note measure-grid-note hidden"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Drawer Backdrop -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+
+  <!-- Edit Point Modal -->
+  <div id="editPinModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card edit-modal-card">
+      <div class="modal-head">
+        <h3>Nokta Düzenle</h3>
+        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseEditPin">Kapat</button>
+      </div>
+      <form id="editPinForm" class="edit-pin-form">
+        <input type="hidden" id="editPinId">
+        <label class="field-lbl">
+          <span>Nokta Adı</span>
+          <input type="text" id="editPinName" maxlength="48" required>
+        </label>
+        <label class="field-lbl">
+          <span>Koordinat (DD / UTM / Zone'suz UTM / DMS / MGRS)</span>
+          <input type="text" id="editPinCoord" spellcheck="false" required>
+        </label>
+        <div class="field-lbl">
+          <span>Listeler (birden fazla seçilebilir)</span>
+          <div id="editPointListsPicker" class="multi-list-picker"></div>
+        </div>
+        <label class="field-lbl">
+          <span>Not</span>
+          <input type="text" id="editPinNote" maxlength="100">
+        </label>
+        <div class="field-lbl">
+          <span>Renk</span>
+          <div class="color-picker" id="editPinColorPicker">
+            <button type="button" class="color-dot" data-color="#eab308" style="background:#eab308"></button>
+            <button type="button" class="color-dot" data-color="#ef4444" style="background:#ef4444"></button>
+            <button type="button" class="color-dot" data-color="#22c55e" style="background:#22c55e"></button>
+            <button type="button" class="color-dot" data-color="#38bdf8" style="background:#38bdf8"></button>
+            <button type="button" class="color-dot" data-color="#f97316" style="background:#f97316"></button>
+          </div>
+        </div>
+        <div class="edit-pin-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Değişiklikleri Kaydet</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnCancelEditPin">İptal</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Help Modal -->
+  <div id="helpModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Komut Rehberi</h3>
+        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseHelp">Kapat</button>
+      </div>
+      <div class="modal-body">
+        <table class="help-table">
+          <thead><tr><th>Örnek Komut</th><th>İşlev</th></tr></thead>
+          <tbody>
+            <tr><td><code>39.9255 32.8662 utm yap</code></td><td>DD koordinatı UTM/MGRS/DMS'ye çevirir</td></tr>
+            <tr><td><code>546715, 4160461</code></td><td>Zone'suz UTM koordinatı seçili zone ile çevirir</td></tr>
+            <tr><td><code>36S VK 88573 19559</code></td><td>MGRS koordinatı tüm formatlara çevirir</td></tr>
+            <tr><td><code>pinle tepe1 36S 488573 4419501 kirmizi</code></td><td>Koordinatı isimlendirip seçili listelere ekler</td></tr>
+            <tr><td><code>tepe1 ile tepe2 mesafe</code></td><td>Mesafe, Doğu (ΔE), Kuzey (ΔN) ve Bearing</td></tr>
+            <tr><td><code>tepe1 45 derece 2500m</code></td><td>Noktadan verilen açı &amp; mesafedeki hedef koordinatı bulur</td></tr>
+            <tr><td><code>hesapla (450 + 120) * 1.5</code></td><td>Güvenli lokal matematik (<code>sin, cos, sqrt, deg2mil, mil2deg</code>)</td></tr>
+            <tr><td><code>sil tepe1</code> / <code>listele</code></td><td>Kayıtlı noktayı siler veya listeler</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- 100% Local Scripts (Zero CDN) -->
+  <script src="./assets/tesseract/tesseract.min.js"></script>
+  <script src="./js/geo.js"></script>
+  <script src="./js/db.js"></script>
+  <script src="./js/nlp.js"></script>
+  <script src="./js/ocr.js"></script>
+  <script src="./js/map.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

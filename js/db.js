@@ -1,0 +1,451 @@
+/**
+ * Mevzi — %100 Offline Local Database (IndexedDB + localStorage fallback)
+ * Stores: points (with listName & color), lists, history
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.MevziDB = factory();
+  }
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const DB_NAME = 'mevzi_db';
+  const DB_VERSION = 2;
+  const MAX_HISTORY = 50;
+  const DEFAULT_LIST = 'Genel';
+  const LS_POINTS_KEY = 'mevzi_points_v1';
+  const LS_LISTS_KEY = 'mevzi_lists_v1';
+  const LS_HISTORY_KEY = 'mevzi_history_v1';
+
+  let db = null;
+  let useFallback = false;
+
+  function openIDB() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') {
+        reject(new Error('IndexedDB unavailable'));
+        return;
+      }
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = (e) => {
+        const d = e.target.result;
+        if (!d.objectStoreNames.contains('points')) {
+          const ps = d.createObjectStore('points', { keyPath: 'id', autoIncrement: true });
+          ps.createIndex('nameLower', 'nameLower', { unique: false });
+        }
+        if (!d.objectStoreNames.contains('lists')) {
+          d.createObjectStore('lists', { keyPath: 'name' });
+        }
+        if (!d.objectStoreNames.contains('history')) {
+          d.createObjectStore('history', { keyPath: 'id', autoIncrement: true });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function init() {
+    try {
+      db = await openIDB();
+      useFallback = false;
+    } catch (_) {
+      useFallback = true;
+    }
+    await ensureDefaultList();
+    return !useFallback;
+  }
+
+  function lsRead(key, fallback = []) {
+    try {
+      return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback));
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function lsWrite(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch (_) {}
+  }
+
+  function idbTx(storeName, mode, fn) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, mode);
+      const store = tx.objectStore(storeName);
+      let res;
+      try {
+        res = fn(store);
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      if (res && typeof res.onsuccess !== 'undefined') {
+        res.onsuccess = () => resolve(res.result);
+        res.onerror = () => reject(res.error);
+      } else {
+        tx.oncomplete = () => resolve(res);
+        tx.onerror = () => reject(tx.error);
+      }
+    });
+  }
+
+  /* Lists API */
+  async function ensureDefaultList() {
+    const lists = await getLists();
+    if (!lists.some((l) => l.name === DEFAULT_LIST)) {
+      await createList(DEFAULT_LIST);
+    }
+  }
+
+  async function getLists() {
+    let items;
+    if (useFallback) {
+      items = lsRead(LS_LISTS_KEY, []);
+    } else {
+      items = await idbTx('lists', 'readonly', (s) => s.getAll());
+    }
+    const map = new Map();
+    map.set(DEFAULT_LIST, { name: DEFAULT_LIST, createdAt: 0 });
+    for (const it of items) {
+      if (it && it.name) map.set(it.name, it);
+    }
+    return [...map.values()].sort((a, b) => {
+      if (a.name === DEFAULT_LIST) return -1;
+      if (b.name === DEFAULT_LIST) return 1;
+      return (a.createdAt || 0) - (b.createdAt || 0);
+    });
+  }
+
+  async function createList(name) {
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('Liste adı boş olamaz.');
+    const rec = { name: clean, createdAt: Date.now() };
+    if (useFallback) {
+      const arr = lsRead(LS_LISTS_KEY, []);
+      if (!arr.some((l) => l.name.toLowerCase() === clean.toLowerCase())) {
+        arr.push(rec);
+        lsWrite(LS_LISTS_KEY, arr);
+      }
+      return rec;
+    }
+    await idbTx('lists', 'readwrite', (s) => s.put(rec));
+    return rec;
+  }
+
+  function normalizeLists(rawLists, fallbackListName) {
+    let arr = [];
+    if (Array.isArray(rawLists)) {
+      arr = rawLists.map((x) => String(x || '').trim()).filter(Boolean);
+    } else if (typeof rawLists === 'string' && rawLists.trim()) {
+      arr = [rawLists.trim()];
+    }
+    if (!arr.length && fallbackListName && String(fallbackListName).trim()) {
+      arr = [String(fallbackListName).trim()];
+    }
+    if (!arr.length) arr = [DEFAULT_LIST];
+    return [...new Set(arr)];
+  }
+
+  async function deleteList(name, deletePoints = false) {
+    if (!name || name === DEFAULT_LIST) throw new Error('Varsayılan "Genel" listesi silinemez.');
+    const pts = await getPoints();
+    for (const p of pts) {
+      const pLists = normalizeLists(p.lists, p.listName);
+      if (pLists.includes(name)) {
+        const remaining = pLists.filter((l) => l !== name);
+        if (deletePoints && remaining.length === 0) {
+          await deletePoint(p.id);
+        } else {
+          await savePoint({ ...p, lists: remaining.length ? remaining : [DEFAULT_LIST] });
+        }
+      }
+    }
+    if (useFallback) {
+      const arr = lsRead(LS_LISTS_KEY, []).filter((l) => l.name !== name);
+      lsWrite(LS_LISTS_KEY, arr);
+      return;
+    }
+    await idbTx('lists', 'readwrite', (s) => s.delete(name));
+  }
+
+  /* Points API */
+  async function getPoints() {
+    let items;
+    if (useFallback) {
+      items = lsRead(LS_POINTS_KEY, []);
+    } else {
+      items = await idbTx('points', 'readonly', (s) => s.getAll());
+    }
+    return items
+      .map((p) => {
+        const lists = normalizeLists(p.lists, p.listName);
+        return {
+          ...p,
+          lists,
+          listName: lists[0],
+          color: p.color || '#eab308'
+        };
+      })
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  async function savePoint({ id, name, lat, lon, note = '', color = '', listName = '', lists = null }) {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) throw new Error('Nokta adı boş olamaz.');
+    const now = Date.now();
+    const existing = await getPoints();
+    const match = id
+      ? existing.find((p) => p.id === id)
+      : existing.find((p) => p.nameLower === cleanName.toLowerCase());
+
+    const finalLists = normalizeLists(
+      lists && lists.length ? lists : (listName ? [listName] : (match ? match.lists : [DEFAULT_LIST])),
+      DEFAULT_LIST
+    );
+
+    for (const ln of finalLists) {
+      if (ln !== DEFAULT_LIST) {
+        await createList(ln).catch(() => {});
+      }
+    }
+
+    const record = {
+      name: cleanName,
+      nameLower: cleanName.toLowerCase(),
+      lat: Number(lat),
+      lon: Number(lon),
+      note: String(note || '').trim(),
+      color: color || (match && match.color) || '#eab308',
+      lists: finalLists,
+      listName: finalLists[0],
+      createdAt: match ? match.createdAt : now,
+      updatedAt: now
+    };
+    if (match) record.id = match.id;
+
+    if (useFallback) {
+      let arr = lsRead(LS_POINTS_KEY, []);
+      if (match) {
+        arr = arr.map((p) => (p.id === match.id ? record : p));
+      } else {
+        record.id = Date.now() + Math.floor(Math.random() * 1000);
+        arr.push(record);
+      }
+      lsWrite(LS_POINTS_KEY, arr);
+      return record;
+    }
+
+    const newId = await idbTx('points', 'readwrite', (s) => s.put(record));
+    record.id = newId;
+    return record;
+  }
+
+  async function deletePoint(id) {
+    if (useFallback) {
+      const arr = lsRead(LS_POINTS_KEY, []).filter((p) => p.id !== id);
+      lsWrite(LS_POINTS_KEY, arr);
+      return;
+    }
+    await idbTx('points', 'readwrite', (s) => s.delete(id));
+  }
+
+  /* History API */
+  async function addHistory({ raw, format, lat, lon }) {
+    const entry = {
+      raw: String(raw || ''),
+      format: String(format || 'DD'),
+      lat: Number(lat),
+      lon: Number(lon),
+      createdAt: Date.now()
+    };
+
+    if (useFallback) {
+      const arr = lsRead(LS_HISTORY_KEY, []);
+      entry.id = Date.now() + Math.floor(Math.random() * 1000);
+      arr.unshift(entry);
+      lsWrite(LS_HISTORY_KEY, arr.slice(0, MAX_HISTORY));
+      return entry;
+    }
+
+    await idbTx('history', 'readwrite', (s) => s.add(entry));
+    const all = await getHistory(MAX_HISTORY + 20);
+    if (all.length > MAX_HISTORY) {
+      const toRemove = all.slice(MAX_HISTORY);
+      await new Promise((resolve) => {
+        const tx = db.transaction('history', 'readwrite');
+        const st = tx.objectStore('history');
+        toRemove.forEach((r) => st.delete(r.id));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    }
+    return entry;
+  }
+
+  async function getHistory(limit = 30) {
+    if (useFallback) {
+      return lsRead(LS_HISTORY_KEY, []).slice(0, limit);
+    }
+    const items = await idbTx('history', 'readonly', (s) => s.getAll());
+    return items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, limit);
+  }
+
+  async function clearHistory() {
+    if (useFallback) {
+      lsWrite(LS_HISTORY_KEY, []);
+      return;
+    }
+    await idbTx('history', 'readwrite', (s) => s.clear());
+  }
+
+  function filterByList(points, listFilter) {
+    if (!listFilter || listFilter === '__ALL__') return points;
+    return points.filter((p) => normalizeLists(p.lists, p.listName).includes(listFilter));
+  }
+
+  /* Export / Import */
+  async function exportJson(listFilter = '__ALL__') {
+    const [allPoints, allLists, history] = await Promise.all([getPoints(), getLists(), getHistory(MAX_HISTORY)]);
+    const points = filterByList(allPoints, listFilter);
+    const lists = (!listFilter || listFilter === '__ALL__')
+      ? allLists
+      : allLists.filter((l) => l.name === listFilter);
+    return JSON.stringify({
+      app: 'mevzi',
+      version: 2,
+      filter: listFilter,
+      exportedAt: new Date().toISOString(),
+      lists,
+      points,
+      history: (!listFilter || listFilter === '__ALL__') ? history : []
+    }, null, 2);
+  }
+
+  async function importJson(jsonStr) {
+    const data = JSON.parse(jsonStr);
+    if (!data || !Array.isArray(data.points)) throw new Error('Geçersiz Mevzi yedek dosyası.');
+    if (Array.isArray(data.lists)) {
+      for (const l of data.lists) {
+        if (l && l.name) await createList(l.name).catch(() => {});
+      }
+    }
+    let count = 0;
+    for (const p of data.points) {
+      if (p.name && isFinite(p.lat) && isFinite(p.lon)) {
+        await savePoint({
+          name: p.name,
+          lat: p.lat,
+          lon: p.lon,
+          note: p.note || '',
+          color: p.color || '#eab308',
+          lists: normalizeLists(p.lists, p.listName)
+        });
+        count++;
+      }
+    }
+    return count;
+  }
+
+  async function exportCsv(geo, listFilter = '__ALL__') {
+    const points = filterByList(await getPoints(), listFilter);
+    const header = 'name,lat,lon,utm,mgrs,lists,color,note,updatedAt';
+    const rows = points.map((p) => {
+      const fmt = geo ? geo.formatAll(p.lat, p.lon) : null;
+      const utm = fmt && fmt.utm ? fmt.utm.formatted : '';
+      const mgrs = fmt && fmt.mgrs ? fmt.mgrs.formatted : '';
+      const esc = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+      return [
+        esc(p.name),
+        p.lat.toFixed(6),
+        p.lon.toFixed(6),
+        esc(utm),
+        esc(mgrs),
+        esc(normalizeLists(p.lists, p.listName).join('; ')),
+        esc(p.color || '#eab308'),
+        esc(p.note),
+        new Date(p.updatedAt).toISOString()
+      ].join(',');
+    });
+    return [header, ...rows].join('\n');
+  }
+
+  function hexToKmlColor(hex) {
+    // KML color format is aabbggrr
+    const h = String(hex || '#eab308').replace('#', '');
+    if (h.length !== 6) return 'ff08b3ea';
+    const r = h.slice(0, 2), g = h.slice(2, 4), b = h.slice(4, 6);
+    return `ff${b}${g}${r}`.toLowerCase();
+  }
+
+  function escXml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  }
+
+  /**
+   * Standard OGC KML 2.2 export — directly compatible with Google My Maps, Google Earth, ATAK, OsmAnd
+   */
+  async function exportKml(geo, listFilter = '__ALL__') {
+    const points = filterByList(await getPoints(), listFilter);
+    const docName = (!listFilter || listFilter === '__ALL__') ? 'mevzi — Tüm Noktalar' : `mevzi — ${listFilter}`;
+
+    const placemarks = points.map((p) => {
+      const fmt = geo ? geo.formatAll(p.lat, p.lon) : null;
+      const descParts = [];
+      if (fmt && fmt.utm) descParts.push(`UTM: ${fmt.utm.formattedExact}`);
+      if (fmt && fmt.mgrs) descParts.push(`MGRS: ${fmt.mgrs.formatted}`);
+      descParts.push(`DD: ${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`);
+      descParts.push(`Listeler: ${normalizeLists(p.lists, p.listName).join(', ')}`);
+      if (p.note) descParts.push(`Not: ${p.note}`);
+      const kmlCol = hexToKmlColor(p.color);
+
+      return `    <Placemark>
+      <name>${escXml(p.name)}</name>
+      <description>${escXml(descParts.join('\n'))}</description>
+      <Style>
+        <IconStyle>
+          <color>${kmlCol}</color>
+          <scale>1.1</scale>
+        </IconStyle>
+      </Style>
+      <Point>
+        <coordinates>${p.lon.toFixed(6)},${p.lat.toFixed(6)},0</coordinates>
+      </Point>
+    </Placemark>`;
+    }).join('\n');
+
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>${escXml(docName)}</name>
+${placemarks}
+  </Document>
+</kml>`;
+  }
+
+  return {
+    DEFAULT_LIST,
+    init,
+    getLists,
+    createList,
+    deleteList,
+    getPoints,
+    savePoint,
+    deletePoint,
+    addHistory,
+    getHistory,
+    clearHistory,
+    exportJson,
+    importJson,
+    exportCsv,
+    exportKml
+  };
+});

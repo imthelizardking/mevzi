@@ -821,7 +821,7 @@
     try {
       const result = await OCR.recognize(
         file,
-        { threshold: false, invert: false },
+        { parseOpts: getParseOpts() },
         (pct, status) => {
           progBar.style.width = `${pct}%`;
           statusText.textContent = `${status} (${pct}%)`;
@@ -1461,8 +1461,8 @@
           ocrBadge.classList.remove('hidden');
         }
         try {
-          const ocrRes = await OCR.recognize(file, { threshold: false, invert: false }, (pct) => {
-            if (ocrBadge) ocrBadge.textContent = `OCR %${pct}`;
+          const ocrRes = await OCR.recognize(file, { parseOpts: getParseOpts() }, (pct, st) => {
+            if (ocrBadge) ocrBadge.textContent = st ? `${st.slice(0, 12)} %${pct}` : `OCR %${pct}`;
           });
           const candidates = Geo.extractAllCoordinates(ocrRes.text, getParseOpts());
           if (candidates.length > 0) {
@@ -1628,10 +1628,38 @@
         await handleLogRowFiles(log, row, files, tr);
       });
 
-      // Cell change handlers (bidirectional Nokta UTM <-> Nokta DD + auto list sync)
+      // Cell live input (instant debounced DD <-> UTM auto-fill while typing) + change save
+      let liveCoordTimer = null;
       tr.querySelectorAll('.log-cell-input').forEach((inp) => {
         const field = inp.dataset.field;
+        if (field === 'noktaUtm' || field === 'noktaDd') {
+          inp.addEventListener('input', () => {
+            row[field] = inp.value;
+            clearTimeout(liveCoordTimer);
+            liveCoordTimer = setTimeout(() => {
+              const res = resolveLogCoordValue(inp.value);
+              const utmInp = tr.querySelector('[data-field="noktaUtm"]');
+              const ddInp = tr.querySelector('[data-field="noktaDd"]');
+              if (res) {
+                const fmt = Geo.formatAll(res.lat, res.lon);
+                if (field === 'noktaDd') {
+                  row.noktaUtm = fmt.utm ? fmt.utm.formatted : '';
+                  if (utmInp) { utmInp.value = row.noktaUtm; utmInp.classList.add('is-coord'); }
+                  inp.classList.add('is-coord');
+                } else {
+                  row.noktaDd = fmt.dd;
+                  if (ddInp) { ddInp.value = row.noktaDd; ddInp.classList.add('is-coord'); }
+                  inp.classList.add('is-coord');
+                }
+              } else {
+                inp.classList.remove('is-coord');
+              }
+            }, 280);
+          });
+        }
+
         inp.addEventListener('change', async () => {
+          clearTimeout(liveCoordTimer);
           row[field] = inp.value.trim();
           let synced = false;
           if (field === 'noktaUtm' || field === 'noktaDd') {

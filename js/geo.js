@@ -517,7 +517,7 @@
     }
 
     // 5a) Try DD with at least one decimal or direction letter (must not attach to a word like "guney-2")
-    const ddDecRe = /(?<![a-zA-ZçğıöşüÇĞİÖŞÜ\d])([NSEWKGDB])?\s*([+-]?\d{1,3}\.\d+)\s*°?\s*([NSEWKGDB])?\s*[,;/\s]+\s*([NSEWKGDB])?\s*([+-]?\d{1,3}\.\d+)\s*°?\s*([NSEWKGDB])?(?![a-zA-ZçğıöşüÇĞİÖŞÜ\d])/i;
+    const ddDecRe = /(?<![a-zA-ZçğıöşüÇĞİÖŞÜ\d])([NSEWKGDB])?\s*([+-]?\d{1,3}\.\d+)\s*°?\s*([NSEWKGDB])?\s*[,;/|·.\s]+\s*([NSEWKGDB])?\s*([+-]?\d{1,3}\.\d+)\s*°?\s*([NSEWKGDB])?(?![a-zA-ZçğıöşüÇĞİÖŞÜ\d])/i;
     const ddDec = s.match(ddDecRe);
     if (ddDec) {
       let v1 = parseFloat(ddDec[2]);
@@ -535,8 +535,8 @@
       }
     }
 
-    // 5b) Try DD with Turkish comma decimals separated by space/semicolon: "39,9255 32,8662"
-    const ddCommaRe = /(?<![a-zA-ZçğıöşüÇĞİÖŞÜ\d])([NSEWKGDB])?\s*([+-]?\d{1,3},\d+)\s*°?\s*([NSEWKGDB])?\s*[;\s/]+\s*([NSEWKGDB])?\s*([+-]?\d{1,3},\d+)\s*°?\s*([NSEWKGDB])?(?![a-zA-ZçğıöşüÇĞİÖŞÜ\d])/i;
+    // 5b) Try DD with Turkish comma decimals: "39,9255 32,8662" or "37,594058 N, 33,525767 E"
+    const ddCommaRe = /(?<![a-zA-ZçğıöşüÇĞİÖŞÜ\d])([NSEWKGDB])?\s*([+-]?\d{1,3},\d+)\s*°?\s*([NSEWKGDB])?\s*[,;/|·\s]+\s*([NSEWKGDB])?\s*([+-]?\d{1,3},\d+)\s*°?\s*([NSEWKGDB])?(?![a-zA-ZçğıöşüÇĞİÖŞÜ\d])/i;
     const ddComma = s.match(ddCommaRe);
     if (ddComma) {
       let v1 = parseFloat(ddComma[2].replace(',', '.'));
@@ -554,61 +554,85 @@
       }
     }
 
-    // 5c) Try integer DD pair only when cleanly separated by comma/semicolon/slash or direction letters: "39, 32" or "39K 32D"
-    const ddIntRe = /(?<![a-zA-ZçğıöşüÇĞİÖŞÜ\d-])([NSEWKGDB])?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([NSEWKGDB])?\s*[,;/]\s*([NSEWKGDB])?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([NSEWKGDB])?(?![a-zA-ZçğıöşüÇĞİÖŞÜ\d])/i;
-    const ddInt = s.match(ddIntRe);
-    if (ddInt) {
-      let v1 = parseFloat(ddInt[2]);
-      let v2 = parseFloat(ddInt[5]);
-      const h1 = mapDir(ddInt[1] || ddInt[3]);
-      const h2 = mapDir(ddInt[4] || ddInt[6]);
-      if (h1 === 'S' || h1 === 'W') v1 = -Math.abs(v1);
-      if (h2 === 'S' || h2 === 'W') v2 = -Math.abs(v2);
-      let lat = v1, lon = v2;
-      if ((h1 === 'E' || h1 === 'W') && (h2 === 'N' || h2 === 'S')) {
-        lat = v2; lon = v1;
-      }
-      if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-        return { lat, lon, detectedFormat: 'DD', raw: ddInt[0], note: null };
+    // 5c) Try integer DD pair only for direct manual input (disabled in strictOcr) and require space after comma or explicit direction letters
+    if (!options.strictOcr) {
+      const ddIntRe = /(?<![a-zA-ZçğıöşüÇĞİÖŞÜ\d-])([NSEWKGDB])?\s*([+-]?\d{1,3})\s*°?\s*([NSEWKGDB])?\s*(?:[,;/]\s+|\s+)\s*([NSEWKGDB])?\s*([+-]?\d{1,3})\s*°?\s*([NSEWKGDB])?(?![a-zA-ZçğıöşüÇĞİÖŞÜ\d.,%])/i;
+      const ddInt = s.match(ddIntRe);
+      if (ddInt && (/[,;/]/.test(ddInt[0]) || ddInt[1] || ddInt[3] || ddInt[4] || ddInt[6])) {
+        let v1 = parseFloat(ddInt[2]);
+        let v2 = parseFloat(ddInt[5]);
+        const h1 = mapDir(ddInt[1] || ddInt[3]);
+        const h2 = mapDir(ddInt[4] || ddInt[6]);
+        if (h1 === 'S' || h1 === 'W') v1 = -Math.abs(v1);
+        if (h2 === 'S' || h2 === 'W') v2 = -Math.abs(v2);
+        let lat = v1, lon = v2;
+        if ((h1 === 'E' || h1 === 'W') && (h2 === 'N' || h2 === 'S')) {
+          lat = v2; lon = v1;
+        }
+        if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+          return { lat, lon, detectedFormat: 'DD', raw: ddInt[0], note: null };
+        }
       }
     }
 
     return null;
   }
 
+  function scoreCandidate(cand) {
+    if (!cand) return 0;
+    const raw = String(cand.raw || '');
+    if (cand.detectedFormat === 'MGRS') return 100;
+    if (cand.detectedFormat === 'UTM') return cand.zoneAssumed ? 75 : 95;
+    if (cand.detectedFormat === 'DMS' || cand.detectedFormat === 'DDM') return 90;
+    if (cand.detectedFormat === 'DD') {
+      let score = 50;
+      if (/[NSEWKGDB]/i.test(raw)) score += 25;
+      if (/\d[.,]\d{4,}/.test(raw)) score += 20;
+      else if (/\d[.,]\d{2,}/.test(raw)) score += 8;
+      return score;
+    }
+    return 10;
+  }
+
   /**
-   * Extract all coordinate candidates from noisy OCR / multi-line text
+   * Extract all coordinate candidates from noisy OCR / multi-line text (ranked by confidence)
    */
   function extractAllCoordinates(text, options = {}) {
     if (!text) return [];
     const results = [];
     const seen = new Set();
+    const ocrOpts = { ...options, strictOcr: true };
 
-    // Clean common OCR confusions on coordinate lines (O->0 inside numbers, l/I->1 near digits)
     const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const chunks = [...lines, text.replace(/\r?\n/g, ' ')];
 
     for (const chunk of chunks) {
       const variants = [chunk];
-      // OCR repair variant: replace O with 0 when adjacent to digits
       const repaired = chunk
-        .replace(/(?<=\d)O|O(?=\d)/g, '0')
+        .replace(/[—–_=|~{}©®]+/g, ' ')
+        .replace(/(?<=\d)[OoQ]|[OoQ](?=\d)/g, '0')
         .replace(/(?<=\d)[lI]|[lI](?=\d)/g, '1')
-        .replace(/(\d)\s*\.\s*(\d)/g, '$1.$2');
+        .replace(/(?<=\d)B(?=\d)/g, '8')
+        .replace(/(?<=\d)S(?=\d)/g, '5')
+        .replace(/(?<=\d)Z(?=\d)/g, '2')
+        .replace(/(\d)\s*\.\s*(\d)/g, '$1.$2')
+        .replace(/(\d{1,3}),(\d{4,8})/g, '$1.$2')
+        .replace(/([NSEW])\.(?=\s*\d)/gi, '$1,');
       if (repaired !== chunk) variants.push(repaired);
 
       for (const v of variants) {
-        const parsed = parseCoordinate(v, options);
+        const parsed = parseCoordinate(v, ocrOpts);
         if (parsed) {
           const key = `${parsed.lat.toFixed(5)},${parsed.lon.toFixed(5)}`;
           if (!seen.has(key)) {
             seen.add(key);
+            parsed._score = scoreCandidate(parsed);
             results.push(parsed);
           }
         }
       }
     }
-    return results;
+    return results.sort((a, b) => (b._score || 0) - (a._score || 0));
   }
 
   /**

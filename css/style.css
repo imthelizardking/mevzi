@@ -84,12 +84,26 @@ body.embed-mode .topbar { padding: 6px 10px; }
   font-size: 20px;
 }
 
+.brand-sep {
+  width: 2px;
+  height: 20px;
+  background: linear-gradient(180deg, #22c55e, #38bdf8);
+  border-radius: 2px;
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 .brand h1 {
   margin: 0;
-  font-size: 17px;
-  letter-spacing: 0.6px;
-  font-weight: 700;
+  font-size: 22px;
+  letter-spacing: 0.06em;
+  font-weight: 800;
   text-transform: lowercase;
+  line-height: 1;
+  background: linear-gradient(180deg, #ffffff 15%, #94b8d0 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .subtitle {
@@ -1666,7 +1680,8 @@ body.embed-mode .topbar { padding: 6px 10px; }
     flex-shrink: 0;
   }
   .brand-mark { width: 28px; height: 28px; font-size: 16px; }
-  .brand h1 { font-size: 14px; }
+  .brand-sep { height: 16px; }
+  .brand h1 { font-size: 18px; }
 
   .my-loc-bar {
     padding: 5px 9px;

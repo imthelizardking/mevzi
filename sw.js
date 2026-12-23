@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mevzi-offline-v18';
+const CACHE_NAME = 'mevzi-offline-v22';
 const ASSETS = [
   './',
   './index.html',

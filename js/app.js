@@ -1282,11 +1282,20 @@
       senaryo: '',
       hiz: '',
       konfigurasyon: '',
-      once: '',
-      sonra: '',
-      oncePointId: null,
-      sonraPointId: null
+      nokta: '',
+      onceNotlar: '',
+      sonraNotlar: '',
+      noktaPointId: null
     };
+  }
+
+  function normalizeLogRow(row) {
+    // Backward-compatibility with v16 rows that used once/sonra
+    if (typeof row.nokta === 'undefined') row.nokta = '';
+    if (typeof row.onceNotlar === 'undefined') row.onceNotlar = row.once || '';
+    if (typeof row.sonraNotlar === 'undefined') row.sonraNotlar = row.sonra || '';
+    if (typeof row.noktaPointId === 'undefined') row.noktaPointId = row.oncePointId || null;
+    return row;
   }
 
   function getActiveLog() {
@@ -1304,12 +1313,8 @@
     return null;
   }
 
-  async function syncLogRowCoordToList(log, row, side) {
-    // side: 'once' | 'sonra'
-    const rawVal = row[side];
-    const ptIdKey = side === 'once' ? 'oncePointId' : 'sonraPointId';
-    const resolved = resolveLogCoordValue(rawVal);
-
+  async function syncLogRowNoktaToList(log, row) {
+    const resolved = resolveLogCoordValue(row.nokta);
     if (!resolved) return false;
 
     const listName = log.name;
@@ -1320,27 +1325,31 @@
       if (!lists.includes(listName)) {
         await DB.savePoint({ ...ep, lists: [...lists, listName] });
       }
-      row[ptIdKey] = ep.id;
+      row.noktaPointId = ep.id;
       return true;
     }
 
-    const labelSide = side === 'once' ? 'Önce' : 'Sonra';
     const recNo = String(row.kayitNo || '').trim() || '1';
-    const ptName = `${log.name}-K${recNo}-${labelSide}`;
-    const noteParts = [row.senaryo, row.hiz ? `Hız:${row.hiz}` : '', row.konfigurasyon].filter(Boolean);
-    const color = side === 'once' ? '#38bdf8' : '#22c55e';
+    const ptName = `${log.name}-K${recNo}`;
+    const noteParts = [
+      row.senaryo,
+      row.hiz ? `Hız:${row.hiz}` : '',
+      row.konfigurasyon,
+      row.onceNotlar ? `Önce:${row.onceNotlar}` : '',
+      row.sonraNotlar ? `Sonra:${row.sonraNotlar}` : ''
+    ].filter(Boolean);
 
-    const existing = row[ptIdKey] ? state.points.find((p) => p.id === row[ptIdKey]) : null;
+    const existing = row.noktaPointId ? state.points.find((p) => p.id === row.noktaPointId) : null;
     const saved = await DB.savePoint({
       id: existing ? existing.id : undefined,
       name: existing ? existing.name : ptName,
       lat: resolved.lat,
       lon: resolved.lon,
       note: noteParts.join(' · '),
-      color: existing ? existing.color : color,
+      color: existing ? existing.color : '#38bdf8',
       lists: existing ? [...new Set([...(existing.lists || []), listName])] : [listName]
     });
-    row[ptIdKey] = saved.id;
+    row.noktaPointId = saved.id;
     return true;
   }
 
@@ -1386,10 +1395,10 @@
     const rows = log.rows && log.rows.length ? log.rows : [createEmptyLogRow(1)];
     if (!log.rows || !log.rows.length) log.rows = rows;
 
-    rows.forEach((row, rowIdx) => {
+    rows.forEach((rawRow, rowIdx) => {
+      const row = normalizeLogRow(rawRow);
       const tr = document.createElement('tr');
-      const onceIsCoord = !!resolveLogCoordValue(row.once);
-      const sonraIsCoord = !!resolveLogCoordValue(row.sonra);
+      const noktaIsCoord = !!resolveLogCoordValue(row.nokta);
 
       tr.innerHTML = `
         <td><input type="text" class="log-cell-input" data-field="tarih" value="${escapeHtml(row.tarih)}"></td>
@@ -1400,16 +1409,12 @@
         <td><input type="text" class="log-cell-input" data-field="konfigurasyon" value="${escapeHtml(row.konfigurasyon)}" placeholder="Konfigürasyon"></td>
         <td>
           <div class="log-coord-cell">
-            <input type="text" class="log-cell-input${onceIsCoord ? ' is-coord' : ''}" data-field="once" value="${escapeHtml(row.once)}" placeholder="Koordinat / Nokta">
-            <button type="button" class="log-fill-btn" data-fill="once" title="Aktif koordinatı (UTM) doldur">⌖</button>
+            <input type="text" class="log-cell-input${noktaIsCoord ? ' is-coord' : ''}" data-field="nokta" value="${escapeHtml(row.nokta)}" placeholder="Koordinat / Nokta adı">
+            <button type="button" class="log-fill-btn" data-fill="nokta" title="Aktif koordinatı (UTM) doldur">⌖</button>
           </div>
         </td>
-        <td>
-          <div class="log-coord-cell">
-            <input type="text" class="log-cell-input${sonraIsCoord ? ' is-coord' : ''}" data-field="sonra" value="${escapeHtml(row.sonra)}" placeholder="Koordinat / Nokta">
-            <button type="button" class="log-fill-btn" data-fill="sonra" title="Aktif koordinatı (UTM) doldur">⌖</button>
-          </div>
-        </td>
+        <td><input type="text" class="log-cell-input" data-field="onceNotlar" value="${escapeHtml(row.onceNotlar)}" placeholder="Önce notlar"></td>
+        <td><input type="text" class="log-cell-input" data-field="sonraNotlar" value="${escapeHtml(row.sonraNotlar)}" placeholder="Sonra notlar"></td>
         <td><button type="button" class="log-row-del" title="Satırı sil">×</button></td>
       `;
 
@@ -1418,9 +1423,11 @@
         inp.addEventListener('change', async () => {
           row[field] = inp.value.trim();
           let synced = false;
-          if (field === 'once' || field === 'sonra') {
-            synced = await syncLogRowCoordToList(log, row, field);
+          if (field === 'nokta') {
+            synced = await syncLogRowNoktaToList(log, row);
             inp.classList.toggle('is-coord', synced);
+          } else if (row.noktaPointId && (field === 'senaryo' || field === 'hiz' || field === 'konfigurasyon' || field === 'onceNotlar' || field === 'sonraNotlar')) {
+            await syncLogRowNoktaToList(log, row);
           }
           await persistActiveLog(log);
           if (synced) {
@@ -1432,26 +1439,23 @@
         });
       });
 
-      tr.querySelectorAll('.log-fill-btn').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          if (!state.activeCoord) {
-            showToast('Aktif koordinat yok');
-            return;
-          }
-          const side = btn.dataset.fill;
-          const fmt = Geo.formatAll(state.activeCoord.lat, state.activeCoord.lon);
-          const val = fmt.utm ? fmt.utm.formatted : fmt.dd;
-          row[side] = val;
-          const inp = tr.querySelector(`[data-field="${side}"]`);
-          if (inp) {
-            inp.value = val;
-            inp.classList.add('is-coord');
-          }
-          await syncLogRowCoordToList(log, row, side);
-          await persistActiveLog(log);
-          await refreshAllData();
-          showToast(`${side === 'once' ? 'Önce' : 'Sonra'} dolduruldu ve "${log.name}" listesine eklendi`);
-        });
+      tr.querySelector('.log-fill-btn').addEventListener('click', async () => {
+        if (!state.activeCoord) {
+          showToast('Aktif koordinat yok');
+          return;
+        }
+        const fmt = Geo.formatAll(state.activeCoord.lat, state.activeCoord.lon);
+        const val = fmt.utm ? fmt.utm.formatted : fmt.dd;
+        row.nokta = val;
+        const inp = tr.querySelector('[data-field="nokta"]');
+        if (inp) {
+          inp.value = val;
+          inp.classList.add('is-coord');
+        }
+        await syncLogRowNoktaToList(log, row);
+        await persistActiveLog(log);
+        await refreshAllData();
+        showToast(`Nokta dolduruldu ve "${log.name}" listesine eklendi`);
       });
 
       tr.querySelector('.log-row-del').addEventListener('click', async () => {
@@ -1487,19 +1491,17 @@
     const log = getActiveLog();
     if (!log) return;
 
-    // Sheet 1: Log Kayıtları (exact requested columns + derived UTM/DD/Distance/Bearing)
+    // Sheet 1: Log Kayıtları (exact columns + resolved Nokta coordinates)
     const sheet1Rows = [[
-      'Tarih', 'Saat', 'Kayıt No', 'Senaryo', 'Hız', 'Konfigürasyon', 'Önce', 'Sonra',
-      'Önce (UTM)', 'Önce (DD)', 'Sonra (UTM)', 'Sonra (DD)',
-      'Mesafe (m)', 'Doğu ΔE (m)', 'Kuzey ΔN (m)', 'Bearing (°)'
+      'Tarih', 'Saat', 'Kayıt No', 'Senaryo', 'Hız', 'Konfigürasyon',
+      'Nokta', 'Önce Notlar', 'Sonra Notlar',
+      'Nokta (UTM)', 'Nokta (DD)', 'Nokta (MGRS)'
     ]];
 
-    for (const r of (log.rows || [])) {
-      const c1 = resolveLogCoordValue(r.once);
-      const c2 = resolveLogCoordValue(r.sonra);
-      const f1 = c1 ? Geo.formatAll(c1.lat, c1.lon) : null;
-      const f2 = c2 ? Geo.formatAll(c2.lat, c2.lon) : null;
-      const dist = (c1 && c2) ? Geo.distanceAndBearing(c1.lat, c1.lon, c2.lat, c2.lon) : null;
+    for (const rawRow of (log.rows || [])) {
+      const r = normalizeLogRow(rawRow);
+      const c = resolveLogCoordValue(r.nokta);
+      const fmt = c ? Geo.formatAll(c.lat, c.lon) : null;
 
       sheet1Rows.push([
         r.tarih || '',
@@ -1508,24 +1510,20 @@
         r.senaryo || '',
         r.hiz || '',
         r.konfigurasyon || '',
-        r.once || '',
-        r.sonra || '',
-        f1 && f1.utm ? f1.utm.formattedExact : '',
-        f1 ? f1.dd : '',
-        f2 && f2.utm ? f2.utm.formattedExact : '',
-        f2 ? f2.dd : '',
-        dist ? Number(dist.distanceM.toFixed(2)) : '',
-        dist ? Number(dist.eastM.toFixed(2)) : '',
-        dist ? Number(dist.northM.toFixed(2)) : '',
-        dist ? Number(dist.bearingDeg.toFixed(2)) : ''
+        r.nokta || '',
+        r.onceNotlar || '',
+        r.sonraNotlar || '',
+        fmt && fmt.utm ? fmt.utm.formattedExact : '',
+        fmt ? fmt.dd : '',
+        fmt && fmt.mgrs ? fmt.mgrs.formatted : ''
       ]);
     }
 
-    // Sheet 2: All points in this log's list (both from table Önce/Sonra and manually added points)
+    // Sheet 2: All points in this log's list (both from table Nokta column and manually added points)
     const tablePointIds = new Set();
-    (log.rows || []).forEach((r) => {
-      if (r.oncePointId) tablePointIds.add(r.oncePointId);
-      if (r.sonraPointId) tablePointIds.add(r.sonraPointId);
+    (log.rows || []).forEach((rawRow) => {
+      const r = normalizeLogRow(rawRow);
+      if (r.noktaPointId) tablePointIds.add(r.noktaPointId);
     });
     const listPoints = state.points.filter((p) => (p.lists || []).includes(log.name));
     const sheet2Rows = [['Nokta Adı', 'Kaynak', 'UTM', 'DD', 'MGRS', 'Not']];

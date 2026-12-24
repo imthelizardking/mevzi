@@ -260,7 +260,36 @@
     await idbTx('points', 'readwrite', (s) => s.delete(id));
   }
 
-  /* Logs API (each log session has its own rows & synced list name) */
+  /* Logs API (each log session has rows, dynamic columns, headerNote, headerAttachments & synced list name) */
+  const DEFAULT_LOG_COLUMNS = [
+    { key: 'tarih', label: 'Tarih', type: 'builtin' },
+    { key: 'saat', label: 'Saat', type: 'builtin' },
+    { key: 'kayitNo', label: 'Kayıt No', type: 'builtin' },
+    { key: 'senaryo', label: 'Senaryo', type: 'builtin' },
+    { key: 'hiz', label: 'Hız', type: 'builtin' },
+    { key: 'bh', label: 'B.H.', type: 'builtin' },
+    { key: 'sistem', label: 'Sistem', type: 'builtin' },
+    { key: 'konfigurasyon', label: 'Konfigürasyon', type: 'builtin' },
+    { key: 'noktaUtm', label: 'Nokta UTM', type: 'builtin' },
+    { key: 'noktaDd', label: 'Nokta DD', type: 'builtin' },
+    { key: 'onceNotlar', label: 'Önce Notlar', type: 'builtin' },
+    { key: 'sonraNotlar', label: 'Sonra Notlar', type: 'builtin' },
+    { key: 'attachments', label: 'Görsel / Dosya', type: 'builtin' }
+  ];
+
+  function normalizeLogColumns(cols) {
+    if (!Array.isArray(cols) || !cols.length) {
+      return DEFAULT_LOG_COLUMNS.map((c) => ({ ...c }));
+    }
+    const existingKeys = new Set(cols.map((c) => c.key));
+    const result = cols.map((c) => ({ key: c.key, label: c.label, type: c.type || 'custom' }));
+    // Ensure all builtin columns exist (migration safety)
+    for (const def of DEFAULT_LOG_COLUMNS) {
+      if (!existingKeys.has(def.key)) result.push({ ...def });
+    }
+    return result;
+  }
+
   async function getLogs() {
     let items;
     if (useFallback) {
@@ -268,7 +297,14 @@
     } else {
       items = await idbTx('logs', 'readonly', (s) => s.getAll());
     }
-    return items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return items
+      .map((l) => ({
+        ...l,
+        columns: normalizeLogColumns(l.columns),
+        headerNote: typeof l.headerNote === 'string' ? l.headerNote : '',
+        headerAttachments: Array.isArray(l.headerAttachments) ? l.headerAttachments : []
+      }))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 
   async function saveLog(logObj) {
@@ -276,6 +312,9 @@
     const cleanName = String(logObj.name || '').trim() || `Log-${new Date().toISOString().slice(0, 10)}`;
     const record = {
       name: cleanName,
+      columns: normalizeLogColumns(logObj.columns),
+      headerNote: typeof logObj.headerNote === 'string' ? logObj.headerNote : '',
+      headerAttachments: Array.isArray(logObj.headerAttachments) ? logObj.headerAttachments : [],
       rows: Array.isArray(logObj.rows) ? logObj.rows : [],
       createdAt: logObj.createdAt || now,
       updatedAt: now
@@ -300,6 +339,64 @@
     const newId = await idbTx('logs', 'readwrite', (s) => s.put(record));
     record.id = newId;
     return record;
+  }
+
+  async function cloneList(sourceListName, newListName) {
+    const cleanNew = String(newListName || '').trim();
+    if (!cleanNew) throw new Error('Yeni liste adı boş olamaz.');
+    await createList(cleanNew);
+    const pts = filterByList(await getPoints(), sourceListName);
+    let copied = 0;
+    for (const p of pts) {
+      const lists = normalizeLists(p.lists, p.listName);
+      if (!lists.includes(cleanNew)) {
+        await savePoint({ ...p, lists: [...lists, cleanNew] });
+      }
+      copied++;
+    }
+    return { name: cleanNew, count: copied };
+  }
+
+  async function cloneLog(sourceLog, newLogName) {
+    const cleanNew = String(newLogName || '').trim();
+    if (!cleanNew) throw new Error('Yeni log adı boş olamaz.');
+
+    // Duplicate attachments so deleting one log does not break the clone
+    const cloneAttList = async (attArr) => {
+      const out = [];
+      for (const a of (attArr || [])) {
+        const rec = await getAttachment(a.id).catch(() => null);
+        if (rec && rec.blob) {
+          const saved = await saveAttachment({ name: rec.name, mime: rec.mime, size: rec.size, blob: rec.blob });
+          out.push({ ...a, id: saved.id });
+        }
+      }
+      return out;
+    };
+
+    const newHeaderAtts = await cloneAttList(sourceLog.headerAttachments);
+    const newRows = [];
+    for (const r of (sourceLog.rows || [])) {
+      const clonedAtts = await cloneAttList(r.attachments);
+      newRows.push({
+        ...r,
+        rid: `r_${Date.now()}_${Math.floor(Math.random() * 100000)}`,
+        custom: r.custom ? { ...r.custom } : {},
+        noktaPointId: null,
+        attachments: clonedAtts
+      });
+    }
+
+    // Clone the associated list points into the new log's list as well
+    await cloneList(sourceLog.name, cleanNew);
+
+    return await saveLog({
+      name: cleanNew,
+      columns: normalizeLogColumns(sourceLog.columns),
+      headerNote: sourceLog.headerNote || '',
+      headerAttachments: newHeaderAtts,
+      rows: newRows
+    });
   }
 
   async function deleteLog(id) {
@@ -525,13 +622,17 @@ ${placemarks}
 
   return {
     DEFAULT_LIST,
+    DEFAULT_LOG_COLUMNS,
+    normalizeLogColumns,
     init,
     getLists,
     createList,
     deleteList,
+    cloneList,
     getLogs,
     saveLog,
     deleteLog,
+    cloneLog,
     saveAttachment,
     getAttachment,
     deleteAttachment,

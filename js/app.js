@@ -6,6 +6,8 @@
 
   const Geo = window.MevziGeo;
   const XLSX = window.MevziXLSX;
+  const Importer = window.MevziImporter;
+  const Timers = window.MevziTimers;
   const DB = window.MevziDB;
   const NLP = window.MevziNLP;
   const OCR = window.MevziOCR;
@@ -29,7 +31,10 @@
     map: null,
     lastOcrFile: null,
     selectedPinColor: '#eab308',
-    editPinColor: '#eab308'
+    editPinColor: '#eab308',
+    pendingImport: null, // incoming package awaiting conflict resolution
+    pendingShare: null,  // current share modal payload
+    timerCtrl: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1051,6 +1056,13 @@
 
       bar.appendChild(pill);
     });
+
+    // Show Clone / Share List buttons only when a specific list is selected
+    const hasSpecificList = state.activeListFilter !== '__ALL__';
+    const btnCloneL = $('btnCloneList');
+    const btnShareL = $('btnShareList');
+    if (btnCloneL) btnCloneL.classList.toggle('hidden', !hasSpecificList);
+    if (btnShareL) btnShareL.classList.toggle('hidden', !hasSpecificList);
   }
 
   async function refreshAllData() {
@@ -1290,6 +1302,7 @@
         noktaDd: t.noktaDd || '',
         onceNotlar: t.onceNotlar || '',
         sonraNotlar: t.sonraNotlar || '',
+        custom: t.custom ? { ...t.custom } : {},
         noktaPointId: null,
         attachments: []
       };
@@ -1308,6 +1321,7 @@
       noktaDd: '',
       onceNotlar: '',
       sonraNotlar: '',
+      custom: {},
       noktaPointId: null,
       attachments: []
     };
@@ -1321,10 +1335,10 @@
     if (typeof row.sonraNotlar === 'undefined') row.sonraNotlar = row.sonra || '';
     if (typeof row.noktaUtm === 'undefined') row.noktaUtm = '';
     if (typeof row.noktaDd === 'undefined') row.noktaDd = '';
+    if (!row.custom || typeof row.custom !== 'object') row.custom = {};
     if (typeof row.noktaPointId === 'undefined') row.noktaPointId = row.oncePointId || null;
     if (!Array.isArray(row.attachments)) row.attachments = [];
 
-    // Migrate old single `nokta` field into noktaUtm & noktaDd
     if (row.nokta && !row.noktaUtm && !row.noktaDd) {
       const res = resolveLogCoordValue(row.nokta);
       if (res) {
@@ -1506,11 +1520,94 @@
     badge.textContent = `Senkron Liste: "${log.name}" · Toplam ${ptsInList.length} nokta (tablo + elle eklenen)`;
   }
 
+  function openAddColumnModal(afterColKey = null) {
+    const log = getActiveLog();
+    if (!log) return;
+    const cols = DB.normalizeLogColumns(log.columns);
+    const sel = $('newColAfterSelect');
+    sel.innerHTML = '';
+
+    const firstOpt = document.createElement('option');
+    firstOpt.value = '__START__';
+    firstOpt.textContent = 'En başa (# sonrası)';
+    sel.appendChild(firstOpt);
+
+    cols.forEach((c) => {
+      const opt = document.createElement('option');
+      opt.value = c.key;
+      opt.textContent = `"${c.label}" sütunundan sonra`;
+      sel.appendChild(opt);
+    });
+
+    if (afterColKey && cols.some((c) => c.key === afterColKey)) {
+      sel.value = afterColKey;
+    } else {
+      sel.value = cols[cols.length - 1].key;
+    }
+    $('newColNameInput').value = '';
+    $('addColModal').classList.remove('hidden');
+    $('newColNameInput').focus();
+  }
+
+  function renderLogHeaderMeta(log) {
+    const noteEl = $('logHeaderNoteInput');
+    const attList = $('logHeaderAttList');
+    if (!noteEl || !attList) return;
+
+    noteEl.value = log.headerNote || '';
+    attList.innerHTML = '';
+
+    (log.headerAttachments || []).forEach((att, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'log-att-chip';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'log-att-name';
+      nameEl.textContent = `${att.isImage ? '🖼' : '📄'} ${att.name}`;
+      nameEl.title = `${att.name} (açmak için tıkla)`;
+      nameEl.addEventListener('click', () => openAttachmentPreview(att));
+      chip.appendChild(nameEl);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'log-att-del';
+      delBtn.textContent = '×';
+      delBtn.title = 'Üst bilgi ekini sil';
+      delBtn.addEventListener('click', async () => {
+        log.headerAttachments.splice(idx, 1);
+        await DB.deleteAttachment(att.id).catch(() => {});
+        await persistActiveLog(log);
+        renderLogHeaderMeta(log);
+      });
+      chip.appendChild(delBtn);
+      attList.appendChild(chip);
+    });
+  }
+
+  function getColWidthStyle(key) {
+    const widths = {
+      tarih: 'width:90px',
+      saat: 'width:62px',
+      kayitNo: 'width:68px',
+      senaryo: 'min-width:96px',
+      hiz: 'width:68px',
+      bh: 'width:70px',
+      sistem: 'min-width:90px',
+      konfigurasyon: 'min-width:104px',
+      noktaUtm: 'min-width:168px',
+      noktaDd: 'min-width:152px',
+      onceNotlar: 'min-width:120px',
+      sonraNotlar: 'min-width:120px',
+      attachments: 'min-width:142px'
+    };
+    return widths[key] || 'min-width:105px';
+  }
+
   function renderLogUI() {
     const sel = $('logSelect');
     const nameInp = $('logNameInput');
+    const thead = $('logTableHead');
     const tbody = $('logTableBody');
-    if (!sel || !tbody) return;
+    if (!sel || !tbody || !thead) return;
 
     const log = getActiveLog();
     sel.innerHTML = '';
@@ -1525,9 +1622,58 @@
       nameInp.value = log.name;
     }
 
+    thead.innerHTML = '';
     tbody.innerHTML = '';
     if (!log) return;
 
+    log.columns = DB.normalizeLogColumns(log.columns);
+    renderLogHeaderMeta(log);
+
+    // 1) Dynamic Header Row with `#` first + per-column `+` insert-right & custom `×` delete
+    const headTr = document.createElement('tr');
+    const seqTh = document.createElement('th');
+    seqTh.style.cssText = 'width:36px;text-align:center;';
+    seqTh.innerHTML = `<div class="log-th-inner" style="justify-content:center;"><span>#</span><button type="button" class="log-col-insert" data-after="__START__" title="# sonrasına yeni sütun ekle">+</button></div>`;
+    headTr.appendChild(seqTh);
+
+    log.columns.forEach((col, colIdx) => {
+      const th = document.createElement('th');
+      th.style.cssText = getColWidthStyle(col.key);
+      const isCustom = col.type === 'custom';
+      th.innerHTML = `
+        <div class="log-th-inner">
+          <span>${escapeHtml(col.label)}</span>
+          <span class="log-th-btns">
+            <button type="button" class="log-col-insert" data-after="${escapeHtml(col.key)}" title="'${escapeHtml(col.label)}' sağına yeni sütun ekle">+</button>
+            ${isCustom ? `<button type="button" class="log-col-del" data-col-idx="${colIdx}" title="'${escapeHtml(col.label)}' sütununu sil">×</button>` : ''}
+          </span>
+        </div>
+      `;
+      headTr.appendChild(th);
+    });
+
+    const actTh = document.createElement('th');
+    actTh.style.width = '54px';
+    headTr.appendChild(actTh);
+    thead.appendChild(headTr);
+
+    // Bind header `+` and custom `×` buttons
+    thead.querySelectorAll('.log-col-insert').forEach((btn) => {
+      btn.addEventListener('click', () => openAddColumnModal(btn.dataset.after));
+    });
+    thead.querySelectorAll('.log-col-del').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.dataset.colIdx);
+        const removed = log.columns[idx];
+        if (!removed || removed.type !== 'custom') return;
+        log.columns.splice(idx, 1);
+        await persistActiveLog(log);
+        renderLogUI();
+        showToast(`"${removed.label}" sütunu silindi`);
+      });
+    });
+
+    // 2) Dynamic Rows
     const rows = log.rows && log.rows.length ? log.rows : [createEmptyLogRow(1)];
     if (!log.rows || !log.rows.length) log.rows = rows;
 
@@ -1536,101 +1682,127 @@
       const tr = document.createElement('tr');
       const hasValidCoord = !!resolveLogRowPoint(row);
 
-      tr.innerHTML = `
-        <td><input type="text" class="log-cell-input" data-field="tarih" value="${escapeHtml(row.tarih)}"></td>
-        <td><input type="text" class="log-cell-input" data-field="saat" value="${escapeHtml(row.saat)}" placeholder="SS:DD"></td>
-        <td><input type="text" class="log-cell-input" data-field="kayitNo" value="${escapeHtml(row.kayitNo)}"></td>
-        <td><input type="text" class="log-cell-input" data-field="senaryo" value="${escapeHtml(row.senaryo)}" placeholder="Senaryo"></td>
-        <td><input type="text" class="log-cell-input" data-field="hiz" value="${escapeHtml(row.hiz)}" placeholder="Hız"></td>
-        <td><input type="text" class="log-cell-input" data-field="bh" value="${escapeHtml(row.bh)}" placeholder="B.H."></td>
-        <td><input type="text" class="log-cell-input" data-field="sistem" value="${escapeHtml(row.sistem)}" placeholder="Sistem"></td>
-        <td><input type="text" class="log-cell-input" data-field="konfigurasyon" value="${escapeHtml(row.konfigurasyon)}" placeholder="Konfigürasyon"></td>
-        <td>
-          <div class="log-coord-cell">
-            <input type="text" class="log-cell-input${hasValidCoord && row.noktaUtm ? ' is-coord' : ''}" data-field="noktaUtm" value="${escapeHtml(row.noktaUtm)}" placeholder="UTM / 546715, 4160461">
-            <button type="button" class="log-fill-btn" title="Aktif koordinatı UTM & DD doldur">⌖</button>
-          </div>
-        </td>
-        <td><input type="text" class="log-cell-input${hasValidCoord && row.noktaDd ? ' is-coord' : ''}" data-field="noktaDd" value="${escapeHtml(row.noktaDd)}" placeholder="39.9255, 32.8662"></td>
-        <td><input type="text" class="log-cell-input" data-field="onceNotlar" value="${escapeHtml(row.onceNotlar)}" placeholder="Önce notlar"></td>
-        <td><input type="text" class="log-cell-input" data-field="sonraNotlar" value="${escapeHtml(row.sonraNotlar)}" placeholder="Sonra notlar"></td>
-        <td>
-          <div class="log-att-cell">
-            <label class="log-att-add" title="Görsel (otomatik OCR) veya dosya ekle">
-              📎 Ekle
-              <input type="file" class="log-att-input" multiple hidden>
-            </label>
-            <span class="log-att-ocr-badge hidden"></span>
-          </div>
-        </td>
-        <td>
-          <div class="log-row-actions">
-            ${rowIdx > 0 ? '<button type="button" class="log-row-copy-up" title="Üstteki satırdan doldur (Kayıt No korunur, Saat boş kalır)">↑</button>' : ''}
-            <button type="button" class="log-row-del" title="Satırı sil">×</button>
-          </div>
-        </td>
-      `;
+      // Sequence `#` cell
+      const seqTd = document.createElement('td');
+      seqTd.className = 'log-seq-cell';
+      seqTd.textContent = String(rowIdx + 1);
+      tr.appendChild(seqTd);
 
-      // Render existing attachment chips & async image thumbnails
-      const attCell = tr.querySelector('.log-att-cell');
-      (row.attachments || []).forEach((att, attIdx) => {
-        const chip = document.createElement('span');
-        chip.className = 'log-att-chip';
-
-        if (att.isImage) {
-          const img = document.createElement('img');
-          img.className = 'log-att-thumb';
-          img.alt = att.name;
-          img.title = `${att.name} (önizle)`;
-          img.addEventListener('click', () => openAttachmentPreview(att));
-          chip.appendChild(img);
-
-          if (thumbUrlCache.has(att.id)) {
-            img.src = thumbUrlCache.get(att.id);
-          } else {
-            DB.getAttachment(att.id).then((rec) => {
-              if (rec && rec.blob) {
-                const u = URL.createObjectURL(rec.blob);
-                thumbUrlCache.set(att.id, u);
-                img.src = u;
-              }
-            }).catch(() => {});
-          }
+      // Build cells following log.columns order
+      log.columns.forEach((col) => {
+        const td = document.createElement('td');
+        if (col.key === 'noktaUtm') {
+          td.innerHTML = `
+            <div class="log-coord-cell">
+              <input type="text" class="log-cell-input${hasValidCoord && row.noktaUtm ? ' is-coord' : ''}" data-field="noktaUtm" value="${escapeHtml(row.noktaUtm)}" placeholder="UTM / 546715, 4160461">
+              <button type="button" class="log-fill-btn" title="Aktif koordinatı UTM & DD doldur">⌖</button>
+            </div>
+          `;
+        } else if (col.key === 'noktaDd') {
+          td.innerHTML = `<input type="text" class="log-cell-input${hasValidCoord && row.noktaDd ? ' is-coord' : ''}" data-field="noktaDd" value="${escapeHtml(row.noktaDd)}" placeholder="39.9255, 32.8662">`;
+        } else if (col.key === 'attachments') {
+          td.innerHTML = `
+            <div class="log-att-cell">
+              <label class="log-att-add" title="Görsel (otomatik OCR) veya dosya ekle">
+                📎 Ekle
+                <input type="file" class="log-att-input" multiple hidden>
+              </label>
+              <span class="log-att-ocr-badge hidden"></span>
+            </div>
+          `;
+        } else if (col.type === 'custom') {
+          const val = (row.custom && row.custom[col.key]) || '';
+          td.innerHTML = `<input type="text" class="log-cell-input" data-custom-key="${escapeHtml(col.key)}" value="${escapeHtml(val)}" placeholder="${escapeHtml(col.label)}">`;
+        } else {
+          const ph = col.key === 'saat' ? 'SS:DD' : (col.key === 'tarih' || col.key === 'kayitNo' ? '' : col.label);
+          td.innerHTML = `<input type="text" class="log-cell-input" data-field="${escapeHtml(col.key)}" value="${escapeHtml(row[col.key] || '')}"${ph ? ` placeholder="${escapeHtml(ph)}"` : ''}>`;
         }
+        tr.appendChild(td);
+      });
 
-        const nameEl = document.createElement('span');
-        nameEl.className = 'log-att-name';
-        nameEl.textContent = att.name;
-        nameEl.title = att.name;
-        nameEl.addEventListener('click', () => openAttachmentPreview(att));
-        chip.appendChild(nameEl);
+      // Row actions cell
+      const actTd = document.createElement('td');
+      actTd.innerHTML = `
+        <div class="log-row-actions">
+          ${rowIdx > 0 ? '<button type="button" class="log-row-copy-up" title="Üstteki satırdan doldur (Kayıt No korunur, Saat boş kalır)">↑</button>' : ''}
+          <button type="button" class="log-row-del" title="Satırı sil">×</button>
+        </div>
+      `;
+      tr.appendChild(actTd);
 
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'log-att-del';
-        delBtn.textContent = '×';
-        delBtn.title = 'Eki kaldır';
-        delBtn.addEventListener('click', async () => {
-          row.attachments.splice(attIdx, 1);
-          await DB.deleteAttachment(att.id).catch(() => {});
-          await persistActiveLog(log);
-          renderLogUI();
+      // Render existing row attachments
+      const attCell = tr.querySelector('.log-att-cell');
+      if (attCell) {
+        (row.attachments || []).forEach((att, attIdx) => {
+          const chip = document.createElement('span');
+          chip.className = 'log-att-chip';
+
+          if (att.isImage) {
+            const img = document.createElement('img');
+            img.className = 'log-att-thumb';
+            img.alt = att.name;
+            img.title = `${att.name} (önizle)`;
+            img.addEventListener('click', () => openAttachmentPreview(att));
+            chip.appendChild(img);
+
+            if (thumbUrlCache.has(att.id)) {
+              img.src = thumbUrlCache.get(att.id);
+            } else {
+              DB.getAttachment(att.id).then((rec) => {
+                if (rec && rec.blob) {
+                  const u = URL.createObjectURL(rec.blob);
+                  thumbUrlCache.set(att.id, u);
+                  img.src = u;
+                }
+              }).catch(() => {});
+            }
+          }
+
+          const nameEl = document.createElement('span');
+          nameEl.className = 'log-att-name';
+          nameEl.textContent = att.name;
+          nameEl.title = att.name;
+          nameEl.addEventListener('click', () => openAttachmentPreview(att));
+          chip.appendChild(nameEl);
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'log-att-del';
+          delBtn.textContent = '×';
+          delBtn.title = 'Eki kaldır';
+          delBtn.addEventListener('click', async () => {
+            row.attachments.splice(attIdx, 1);
+            await DB.deleteAttachment(att.id).catch(() => {});
+            await persistActiveLog(log);
+            renderLogUI();
+          });
+          chip.appendChild(delBtn);
+
+          attCell.appendChild(chip);
         });
-        chip.appendChild(delBtn);
 
-        attCell.appendChild(chip);
-      });
+        const attInp = tr.querySelector('.log-att-input');
+        if (attInp) {
+          attInp.addEventListener('change', async (e) => {
+            const files = [...(e.target.files || [])];
+            e.target.value = '';
+            await handleLogRowFiles(log, row, files, tr);
+          });
+        }
+      }
 
-      // Attachment file input
-      tr.querySelector('.log-att-input').addEventListener('change', async (e) => {
-        const files = [...(e.target.files || [])];
-        e.target.value = '';
-        await handleLogRowFiles(log, row, files, tr);
-      });
-
-      // Cell live input (instant debounced DD <-> UTM auto-fill while typing) + change save
+      // Builtin + custom cell handlers
       let liveCoordTimer = null;
       tr.querySelectorAll('.log-cell-input').forEach((inp) => {
+        const customKey = inp.dataset.customKey;
+        if (customKey) {
+          inp.addEventListener('change', async () => {
+            row.custom[customKey] = inp.value.trim();
+            await persistActiveLog(log);
+          });
+          return;
+        }
+
         const field = inp.dataset.field;
         if (field === 'noktaUtm' || field === 'noktaDd') {
           inp.addEventListener('input', () => {
@@ -1683,23 +1855,24 @@
         });
       });
 
-      // Fill active coordinate into both UTM & DD
-      tr.querySelector('.log-fill-btn').addEventListener('click', async () => {
-        if (!state.activeCoord) {
-          showToast('Aktif koordinat yok');
-          return;
-        }
-        const fmt = Geo.formatAll(state.activeCoord.lat, state.activeCoord.lon);
-        row.noktaUtm = fmt.utm ? fmt.utm.formatted : '';
-        row.noktaDd = fmt.dd;
-        await syncLogRowCoord(log, row, 'noktaDd');
-        await persistActiveLog(log);
-        await refreshAllData();
-        renderLogUI();
-        showToast(`Nokta dolduruldu ve "${log.name}" listesine eklendi`);
-      });
+      const fillBtn = tr.querySelector('.log-fill-btn');
+      if (fillBtn) {
+        fillBtn.addEventListener('click', async () => {
+          if (!state.activeCoord) {
+            showToast('Aktif koordinat yok');
+            return;
+          }
+          const fmt = Geo.formatAll(state.activeCoord.lat, state.activeCoord.lon);
+          row.noktaUtm = fmt.utm ? fmt.utm.formatted : '';
+          row.noktaDd = fmt.dd;
+          await syncLogRowCoord(log, row, 'noktaDd');
+          await persistActiveLog(log);
+          await refreshAllData();
+          renderLogUI();
+          showToast(`Nokta dolduruldu ve "${log.name}" listesine eklendi`);
+        });
+      }
 
-      // Copy values from row above (keep current Kayıt No, leave Saat empty)
       const copyUpBtn = tr.querySelector('.log-row-copy-up');
       if (copyUpBtn) {
         copyUpBtn.addEventListener('click', async () => {
@@ -1715,6 +1888,7 @@
           row.noktaDd = prev.noktaDd;
           row.onceNotlar = prev.onceNotlar;
           row.sonraNotlar = prev.sonraNotlar;
+          row.custom = prev.custom ? { ...prev.custom } : {};
           await persistActiveLog(log);
           renderLogUI();
           showToast('Üstteki satırdan dolduruldu (Saat boş bırakıldı)');
@@ -1757,37 +1931,35 @@
     const log = getActiveLog();
     if (!log) return;
 
-    // Sheet 1: Log Kayıtları (all requested columns + MGRS + attachment names)
-    const sheet1Rows = [[
-      'Tarih', 'Saat', 'Kayıt No', 'Senaryo', 'Hız', 'B.H.', 'Sistem', 'Konfigürasyon',
-      'Nokta UTM', 'Nokta DD', 'Önce Notlar', 'Sonra Notlar', 'Görsel / Dosya', 'Nokta MGRS'
-    ]];
+    const cols = DB.normalizeLogColumns(log.columns);
+    // Sheet 1: '#' + exact dynamic columns order + Nokta MGRS
+    const headerRow = ['#', ...cols.map((c) => c.label), 'Nokta MGRS'];
+    const sheet1Rows = [headerRow];
 
-    for (const rawRow of (log.rows || [])) {
+    (log.rows || []).forEach((rawRow, idx) => {
       const r = normalizeLogRow(rawRow);
       const c = resolveLogRowPoint(r);
       const fmt = c ? Geo.formatAll(c.lat, c.lon) : null;
-      const attNames = (r.attachments || []).map((a) => a.name).join(', ');
 
-      sheet1Rows.push([
-        r.tarih || '',
-        r.saat || '',
-        r.kayitNo || '',
-        r.senaryo || '',
-        r.hiz || '',
-        r.bh || '',
-        r.sistem || '',
-        r.konfigurasyon || '',
-        r.noktaUtm || (fmt && fmt.utm ? fmt.utm.formattedExact : ''),
-        r.noktaDd || (fmt ? fmt.dd : ''),
-        r.onceNotlar || '',
-        r.sonraNotlar || '',
-        attNames,
-        fmt && fmt.mgrs ? fmt.mgrs.formatted : ''
-      ]);
-    }
+      const outRow = [idx + 1];
+      cols.forEach((col) => {
+        if (col.key === 'noktaUtm') {
+          outRow.push(r.noktaUtm || (fmt && fmt.utm ? fmt.utm.formattedExact : ''));
+        } else if (col.key === 'noktaDd') {
+          outRow.push(r.noktaDd || (fmt ? fmt.dd : ''));
+        } else if (col.key === 'attachments') {
+          outRow.push((r.attachments || []).map((a) => a.name).join(', '));
+        } else if (col.type === 'custom') {
+          outRow.push((r.custom && r.custom[col.key]) || '');
+        } else {
+          outRow.push(r[col.key] || '');
+        }
+      });
+      outRow.push(fmt && fmt.mgrs ? fmt.mgrs.formatted : '');
+      sheet1Rows.push(outRow);
+    });
 
-    // Sheet 2: All points in this log's list (from Log table + manually added)
+    // Sheet 2: All points in this log's list
     const tablePointIds = new Set();
     (log.rows || []).forEach((rawRow) => {
       const r = normalizeLogRow(rawRow);
@@ -1807,11 +1979,25 @@
       ]);
     }
 
-    const blob = XLSX.createWorkbookBlob([
+    const sheets = [
       { name: 'Log Kayitlari', rows: sheet1Rows },
       { name: 'Liste Noktalari', rows: sheet2Rows }
-    ]);
+    ];
 
+    // Sheet 3: Header note & header attachments (if present)
+    if (log.headerNote || (log.headerAttachments && log.headerAttachments.length)) {
+      sheets.push({
+        name: 'Ust Bilgi',
+        rows: [
+          ['Alan', 'Değer'],
+          ['Log Adı', log.name],
+          ['Üst Bilgi Notu', log.headerNote || ''],
+          ['Üst Bilgi Ekleri', (log.headerAttachments || []).map((a) => a.name).join(', ')]
+        ]
+      });
+    }
+
+    const blob = XLSX.createWorkbookBlob(sheets);
     const slug = log.name.toLowerCase().replace(/[^a-z0-9çğıöşü-]+/gi, '-') || 'log';
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1822,6 +2008,575 @@
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     showToast(`Excel indirildi: ${log.name}.xlsx`);
+  }
+
+  /* ==================== SHARE + CONFLICT RESOLUTION + UNIFIED IMPORT ==================== */
+  async function serializeAttachments(attList) {
+    const out = [];
+    for (const a of (attList || [])) {
+      const rec = await DB.getAttachment(a.id).catch(() => null);
+      if (rec && rec.blob) {
+        const buf = await rec.blob.arrayBuffer();
+        out.push({
+          name: rec.name,
+          mime: rec.mime,
+          size: rec.size,
+          isImage: !!a.isImage,
+          b64: Importer.bytesToBase64(new Uint8Array(buf))
+        });
+      }
+    }
+    return out;
+  }
+
+  async function restoreAttachments(serializedList) {
+    const out = [];
+    for (const s of (serializedList || [])) {
+      if (!s || !s.b64) continue;
+      const bytes = Importer.base64ToBytes(s.b64);
+      const blob = new Blob([bytes], { type: s.mime || 'application/octet-stream' });
+      const saved = await DB.saveAttachment({ name: s.name, mime: s.mime, size: bytes.length, blob });
+      out.push({ ...saved, isImage: !!s.isImage });
+    }
+    return out;
+  }
+
+  async function openShareModal(kind, targetObj) {
+    let fullPkg, linkPkg, title, summary, attCount = 0;
+
+    if (kind === 'list') {
+      const listName = targetObj;
+      const pts = state.points
+        .filter((p) => (p.lists || []).includes(listName))
+        .map((p) => ({ name: p.name, lat: p.lat, lon: p.lon, note: p.note || '', color: p.color || '#eab308' }));
+      fullPkg = { app: 'mevzi', version: 3, kind: 'share-list', name: listName, points: pts };
+      linkPkg = fullPkg;
+      title = `Liste Paylaş: ${listName}`;
+      summary = `${pts.length} nokta tek-seferlik paket veya sunucusuz link olarak paylaşılabilir.`;
+    } else {
+      const log = targetObj;
+      const headerAttsFull = await serializeAttachments(log.headerAttachments);
+      attCount += headerAttsFull.length;
+
+      const rowsFull = [];
+      const rowsLink = [];
+      for (const rawRow of (log.rows || [])) {
+        const r = normalizeLogRow(rawRow);
+        const rAtts = await serializeAttachments(r.attachments);
+        attCount += rAtts.length;
+        const baseRow = {
+          tarih: r.tarih, saat: r.saat, kayitNo: r.kayitNo, senaryo: r.senaryo,
+          hiz: r.hiz, bh: r.bh, sistem: r.sistem, konfigurasyon: r.konfigurasyon,
+          noktaUtm: r.noktaUtm, noktaDd: r.noktaDd, onceNotlar: r.onceNotlar,
+          sonraNotlar: r.sonraNotlar, custom: r.custom || {}
+        };
+        rowsFull.push({ ...baseRow, embeddedAttachments: rAtts });
+        rowsLink.push(baseRow);
+      }
+
+      const listPts = state.points
+        .filter((p) => (p.lists || []).includes(log.name))
+        .map((p) => ({ name: p.name, lat: p.lat, lon: p.lon, note: p.note || '', color: p.color || '#eab308' }));
+
+      fullPkg = {
+        app: 'mevzi', version: 3, kind: 'share-log', name: log.name,
+        log: {
+          name: log.name,
+          columns: DB.normalizeLogColumns(log.columns),
+          headerNote: log.headerNote || '',
+          embeddedHeaderAttachments: headerAttsFull,
+          rows: rowsFull
+        },
+        points: listPts
+      };
+
+      linkPkg = {
+        app: 'mevzi', version: 3, kind: 'share-log', name: log.name,
+        log: {
+          name: log.name,
+          columns: DB.normalizeLogColumns(log.columns),
+          headerNote: log.headerNote || '',
+          embeddedHeaderAttachments: [],
+          rows: rowsLink
+        },
+        points: listPts
+      };
+
+      title = `Log Paylaş: ${log.name}`;
+      summary = `${rowsFull.length} satır, ${listPts.length} nokta${attCount ? ` ve ${attCount} dosya/görsel eki` : ''}.`;
+    }
+
+    const token = await Importer.encodeShareLink(linkPkg);
+    const baseUrl = window.location.href.split('#')[0];
+    const shareUrl = `${baseUrl}#share=${token}`;
+
+    state.pendingShare = { fullPkg, shareUrl, filename: `mevzi-${(fullPkg.name || 'paket').toLowerCase().replace(/[^a-z0-9çğıöşü-]+/gi, '-')}.mevzi` };
+
+    $('shareModalTitle').textContent = title;
+    $('shareModalSummary').textContent = summary;
+    $('shareLinkInput').value = shareUrl.length <= 16000 ? shareUrl : '(Paket çok büyük — .mevzi dosya paketini kullanın)';
+    $('btnCopyShareLink').disabled = shareUrl.length > 16000;
+    $('shareLinkNote').textContent = attCount > 0
+      ? `Not: ${attCount} görsel/dosya eki yalnızca .mevzi paket dosyasına dahildir; link metin/koordinat/satırları taşır.`
+      : 'Tüm veri URL içine sıkıştırılır (sunucuya gönderilmez). Karşı taraf linki açınca otomatik içe aktarılır.';
+
+    const canNativeShare = typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
+    $('btnShareNative').classList.toggle('hidden', !canNativeShare);
+    $('shareModal').classList.remove('hidden');
+  }
+
+  function suggestUniqueName(baseName, existingNamesSet) {
+    let n = 2;
+    let candidate = `${baseName} (${n})`;
+    while (existingNamesSet.has(candidate.toLowerCase())) {
+      n++;
+      candidate = `${baseName} (${n})`;
+    }
+    return candidate;
+  }
+
+  async function exportFullBackupPackage() {
+    showToast('Komple yedek hazırlanıyor...');
+    const [lists, points, logs, history] = await Promise.all([
+      DB.getLists(), DB.getPoints(), DB.getLogs(), DB.getHistory(50)
+    ]);
+
+    let totalAtts = 0;
+    const serializedLogs = [];
+    for (const log of logs) {
+      const headerAtts = await serializeAttachments(log.headerAttachments);
+      totalAtts += headerAtts.length;
+      const rows = [];
+      for (const rawRow of (log.rows || [])) {
+        const r = normalizeLogRow(rawRow);
+        const rAtts = await serializeAttachments(r.attachments);
+        totalAtts += rAtts.length;
+        rows.push({
+          tarih: r.tarih, saat: r.saat, kayitNo: r.kayitNo, senaryo: r.senaryo,
+          hiz: r.hiz, bh: r.bh, sistem: r.sistem, konfigurasyon: r.konfigurasyon,
+          noktaUtm: r.noktaUtm, noktaDd: r.noktaDd, onceNotlar: r.onceNotlar,
+          sonraNotlar: r.sonraNotlar, custom: r.custom || {},
+          embeddedAttachments: rAtts
+        });
+      }
+      serializedLogs.push({
+        name: log.name,
+        columns: DB.normalizeLogColumns(log.columns),
+        headerNote: log.headerNote || '',
+        embeddedHeaderAttachments: headerAtts,
+        rows
+      });
+    }
+
+    const pkg = {
+      app: 'mevzi',
+      version: 3,
+      kind: 'full-backup',
+      exportedAt: new Date().toISOString(),
+      lists,
+      points: points.map((p) => ({
+        name: p.name, lat: p.lat, lon: p.lon, note: p.note || '',
+        color: p.color || '#eab308', lists: p.lists || [DB.DEFAULT_LIST]
+      })),
+      logs: serializedLogs,
+      history
+    };
+
+    const filename = `mevzi-komple-yedek-${new Date().toISOString().slice(0, 10)}.mevzi`;
+    downloadFile(filename, JSON.stringify(pkg), 'application/json');
+    showToast(`Komple yedek indirildi (${lists.length} liste, ${points.length} nokta, ${serializedLogs.length} log, ${totalAtts} ek)`);
+  }
+
+  function openImportConflictModal(incoming) {
+    state.pendingImport = incoming;
+
+    const warnBox = $('conflictWarnBox');
+    const targetInput = $('conflictTargetName');
+    const targetFieldWrap = targetInput.closest('.field-lbl');
+    const btnRename = $('btnConflictRename');
+    const btnMerge = $('btnConflictMerge');
+    const btnOverwrite = $('btnConflictOverwrite');
+
+    // Special clean UX for Full Backup (everything: all lists, points, logs & attachments)
+    if (incoming.kind === 'full-backup') {
+      const lCnt = (incoming.lists || []).length;
+      const pCnt = (incoming.points || []).length;
+      const logCnt = (incoming.logs || []).length;
+      if (targetFieldWrap) targetFieldWrap.classList.add('hidden');
+      $('conflictModalTitle').textContent = 'Komple Mevzi Yedeği İçe Aktar';
+      $('conflictModalDesc').textContent = `Bu pakette ${lCnt} liste, ${pCnt} nokta ve ${logCnt} log (tüm sütun & ekleriyle) bulunuyor.`;
+      warnBox.textContent = 'Mevcut verilerle birleştirebilir veya mevcut tüm verilerin üzerine yazabilirsiniz.';
+      warnBox.classList.remove('hidden');
+      btnRename.classList.add('hidden');
+      btnMerge.textContent = 'Mevcutla Birleştir (Güvenli)';
+      btnMerge.classList.remove('hidden');
+      btnOverwrite.textContent = 'Üzerine Yaz (Tümünü Değiştir)';
+      btnOverwrite.classList.remove('hidden');
+      $('conflictModal').classList.remove('hidden');
+      return;
+    }
+
+    if (targetFieldWrap) targetFieldWrap.classList.remove('hidden');
+    btnRename.classList.remove('hidden');
+    btnMerge.textContent = 'Mevcutla Birleştir';
+    btnOverwrite.textContent = 'Üzerine Yaz';
+
+    const isLog = incoming.kind === 'share-log';
+    const rawName = incoming.name || incoming.listName || 'Import';
+    const existingListNames = new Set(state.lists.map((l) => l.name.toLowerCase()));
+    const existingLogNames = new Set(state.logs.map((l) => l.name.toLowerCase()));
+    const hasConflict = isLog
+      ? (existingLogNames.has(rawName.toLowerCase()) || existingListNames.has(rawName.toLowerCase()))
+      : existingListNames.has(rawName.toLowerCase());
+
+    const ptsCount = incoming.kind === 'backup'
+      ? (incoming.data.points || []).length
+      : (incoming.points || []).length;
+    const rowsCount = isLog && incoming.log ? (incoming.log.rows || []).length : 0;
+
+    $('conflictModalTitle').textContent = hasConflict
+      ? 'İsim Çakışması Tespit Edildi'
+      : (isLog ? 'Log Paketi İçe Aktar' : 'Liste İçe Aktar');
+
+    $('conflictModalDesc').textContent = isLog
+      ? `Gelen Log: "${rawName}" (${rowsCount} satır, ${ptsCount} nokta).`
+      : `Gelen Liste: "${rawName}" (${ptsCount} nokta).`;
+
+    if (hasConflict) {
+      const suggested = suggestUniqueName(rawName, isLog ? new Set([...existingListNames, ...existingLogNames]) : existingListNames);
+      targetInput.value = suggested;
+      warnBox.textContent = `"${rawName}" adında mevcut bir ${isLog ? 'log/liste' : 'liste'} zaten var. Nasıl işlem yapılsın?`;
+      warnBox.classList.remove('hidden');
+      btnRename.textContent = 'Yeni İsimle Ekle';
+      btnMerge.classList.remove('hidden');
+      btnOverwrite.classList.remove('hidden');
+    } else {
+      targetInput.value = rawName;
+      warnBox.classList.add('hidden');
+      btnRename.textContent = 'İçe Aktar';
+      btnMerge.classList.add('hidden');
+      btnOverwrite.classList.add('hidden');
+    }
+
+    $('conflictModal').classList.remove('hidden');
+  }
+
+  async function applyPendingImport(mode) {
+    // mode: 'rename' | 'merge' | 'overwrite'
+    const inc = state.pendingImport;
+    if (!inc) return;
+
+    const origName = inc.name || inc.listName || 'Import';
+    const chosenName = (mode === 'rename' ? $('conflictTargetName').value.trim() : origName) || origName;
+
+    try {
+      if (inc.kind === 'full-backup') {
+        if (mode === 'overwrite') {
+          for (const p of state.points) await DB.deletePoint(p.id);
+          for (const l of state.logs) await DB.deleteLog(l.id);
+          for (const ls of state.lists) {
+            if (ls.name !== DB.DEFAULT_LIST) await DB.deleteList(ls.name, true).catch(() => {});
+          }
+          state.points = [];
+          state.logs = [];
+        }
+
+        for (const l of (inc.lists || [])) {
+          if (l && l.name) await DB.createList(l.name).catch(() => {});
+        }
+
+        let ptCount = 0;
+        for (const p of (inc.points || [])) {
+          if (!p || !p.name || !isFinite(p.lat) || !isFinite(p.lon)) continue;
+          const match = state.points.find((x) => x.nameLower === p.name.toLowerCase());
+          const pLists = Array.isArray(p.lists) && p.lists.length ? p.lists : [DB.DEFAULT_LIST];
+          await DB.savePoint({
+            id: match ? match.id : undefined,
+            name: p.name,
+            lat: Number(p.lat),
+            lon: Number(p.lon),
+            note: p.note || '',
+            color: p.color || '#eab308',
+            lists: match ? [...new Set([...(match.lists || []), ...pLists])] : pLists
+          });
+          ptCount++;
+        }
+
+        const existingLogNames = new Set((await DB.getLogs()).map((x) => x.name.toLowerCase()));
+        let logCount = 0;
+        for (const incomingLog of (inc.logs || [])) {
+          const restoredHeaderAtts = await restoreAttachments(incomingLog.embeddedHeaderAttachments);
+          const restoredRows = [];
+          for (const r of (incomingLog.rows || [])) {
+            const rAtts = await restoreAttachments(r.embeddedAttachments);
+            const clean = normalizeLogRow({ ...r });
+            delete clean.embeddedAttachments;
+            clean.rid = `r_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+            clean.attachments = rAtts;
+            restoredRows.push(clean);
+          }
+          let targetLogName = incomingLog.name || `Log-${logCount + 1}`;
+          if (mode === 'merge' && existingLogNames.has(targetLogName.toLowerCase())) {
+            targetLogName = suggestUniqueName(targetLogName, existingLogNames);
+          }
+          existingLogNames.add(targetLogName.toLowerCase());
+          const saved = await DB.saveLog({
+            name: targetLogName,
+            columns: incomingLog.columns,
+            headerNote: incomingLog.headerNote || '',
+            headerAttachments: restoredHeaderAtts,
+            rows: restoredRows
+          });
+          state.activeLogId = saved.id;
+          logCount++;
+        }
+
+        state.logs = await DB.getLogs();
+        state.activeListFilter = '__ALL__';
+        await refreshAllData();
+        renderLogUI();
+        if (state.map && ptCount > 0) state.map.fitPoints();
+        showToast(`Komple yedek yüklendi (${ptCount} nokta, ${logCount} log)`);
+      } else if (inc.kind === 'share-log') {
+        const incomingLog = inc.log;
+        const existingLog = state.logs.find((l) => l.name.toLowerCase() === chosenName.toLowerCase());
+
+        // Restore embedded attachments
+        const restoredHeaderAtts = await restoreAttachments(incomingLog.embeddedHeaderAttachments);
+        const restoredRows = [];
+        for (const r of (incomingLog.rows || [])) {
+          const rAtts = await restoreAttachments(r.embeddedAttachments);
+          const clean = normalizeLogRow({ ...r });
+          delete clean.embeddedAttachments;
+          clean.rid = `r_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+          clean.attachments = rAtts;
+          restoredRows.push(clean);
+        }
+
+        if (mode === 'overwrite' && existingLog) {
+          // Remove points belonging solely to overwritten list or detach list tag
+          for (const p of state.points) {
+            if ((p.lists || []).includes(existingLog.name)) {
+              const rem = p.lists.filter((x) => x !== existingLog.name);
+              if (rem.length) await DB.savePoint({ ...p, lists: rem });
+              else await DB.deletePoint(p.id);
+            }
+          }
+          const saved = await DB.saveLog({
+            id: existingLog.id,
+            name: existingLog.name,
+            columns: incomingLog.columns,
+            headerNote: incomingLog.headerNote || '',
+            headerAttachments: restoredHeaderAtts,
+            rows: restoredRows
+          });
+          state.activeLogId = saved.id;
+        } else if (mode === 'merge' && existingLog) {
+          // Merge columns, header note, attachments & rows
+          const mergedCols = DB.normalizeLogColumns(existingLog.columns);
+          const colKeys = new Set(mergedCols.map((c) => c.key));
+          for (const c of (incomingLog.columns || [])) {
+            if (!colKeys.has(c.key)) mergedCols.push(c);
+          }
+          const mergedNote = [existingLog.headerNote, incomingLog.headerNote].filter(Boolean).join('\n');
+          const saved = await DB.saveLog({
+            id: existingLog.id,
+            name: existingLog.name,
+            columns: mergedCols,
+            headerNote: mergedNote,
+            headerAttachments: [...(existingLog.headerAttachments || []), ...restoredHeaderAtts],
+            rows: [...(existingLog.rows || []), ...restoredRows]
+          });
+          state.activeLogId = saved.id;
+        } else {
+          const saved = await DB.saveLog({
+            name: chosenName,
+            columns: incomingLog.columns,
+            headerNote: incomingLog.headerNote || '',
+            headerAttachments: restoredHeaderAtts,
+            rows: restoredRows
+          });
+          state.activeLogId = saved.id;
+        }
+
+        // Import associated points into chosenName list
+        for (const p of (inc.points || [])) {
+          if (p.name && isFinite(p.lat) && isFinite(p.lon)) {
+            const match = state.points.find((x) => x.nameLower === p.name.toLowerCase());
+            const lists = match ? [...new Set([...(match.lists || []), chosenName])] : [chosenName];
+            await DB.savePoint({
+              id: match ? match.id : undefined,
+              name: p.name, lat: p.lat, lon: p.lon,
+              note: p.note || '', color: p.color || '#eab308', lists
+            });
+          }
+        }
+
+        state.logs = await DB.getLogs();
+        await refreshAllData();
+        renderLogUI();
+        showToast(`Log "${chosenName}" içe aktarıldı (${restoredRows.length} satır)`);
+      } else {
+        // List / KML / KMZ / CSV / JSON backup
+        const targetList = chosenName;
+        const ptsToImport = inc.kind === 'backup' ? (inc.data.points || []) : (inc.points || []);
+
+        if (mode === 'overwrite') {
+          for (const p of state.points) {
+            if ((p.lists || []).includes(targetList)) {
+              const rem = p.lists.filter((x) => x !== targetList);
+              if (rem.length) await DB.savePoint({ ...p, lists: rem });
+              else await DB.deletePoint(p.id);
+            }
+          }
+        }
+
+        await DB.createList(targetList);
+        let importedCount = 0;
+        for (const p of ptsToImport) {
+          if (!p || !isFinite(p.lat) || !isFinite(p.lon)) continue;
+          const ptName = String(p.name || `Nokta-${importedCount + 1}`).trim();
+          const match = state.points.find((x) => x.nameLower === ptName.toLowerCase());
+          if (match && mode === 'merge') {
+            const lists = [...new Set([...(match.lists || []), targetList])];
+            await DB.savePoint({ ...match, lists });
+          } else {
+            await DB.savePoint({
+              name: ptName,
+              lat: Number(p.lat),
+              lon: Number(p.lon),
+              note: p.note || '',
+              color: p.color || '#eab308',
+              lists: match ? [...new Set([...(match.lists || []), targetList])] : [targetList]
+            });
+          }
+          importedCount++;
+        }
+
+        state.activeListFilter = targetList;
+        await refreshAllData();
+        if (state.map && importedCount > 0) state.map.fitPoints();
+        showToast(`"${targetList}" listesine ${importedCount} nokta aktarıldı`);
+      }
+    } catch (err) {
+      showCmdOutput(`İçe aktarma hatası: ${escapeHtml(err.message)}`, 'error');
+    } finally {
+      state.pendingImport = null;
+      $('conflictModal').classList.add('hidden');
+    }
+  }
+
+  async function handleUnifiedImportFile(file) {
+    if (!file) return;
+    try {
+      const parsed = await Importer.parseFile(file, getParseOpts());
+      openImportConflictModal(parsed);
+    } catch (err) {
+      showCmdOutput(`Dosya okuma hatası: ${escapeHtml(err.message)}`, 'error');
+    }
+  }
+
+  /* ==================== PERSISTENT TIMERS (STOPWATCH & COUNTDOWN) ==================== */
+  function initTimersUI() {
+    if (!Timers) return;
+    let lastCdInputSynced = null;
+    let lastPresetsSig = '';
+
+    state.timerCtrl = new Timers.TimerController({
+      onTick: (snap) => {
+        // Stopwatch UI
+        $('swDisplay').textContent = snap.sw.formatted;
+        $('btnSwStartPause').textContent = snap.sw.running ? 'Duraklat' : (snap.sw.ms > 0 ? 'Devam' : 'Başlat');
+        const swPill = $('swStatePill');
+        swPill.textContent = snap.sw.running ? 'Çalışıyor' : (snap.sw.ms > 0 ? 'Duraklatıldı' : 'Hazır');
+        swPill.className = `timer-state-pill${snap.sw.running ? ' running' : ''}`;
+
+        // Render laps only when count changes
+        const lapsEl = $('swLapsList');
+        if (Number(lapsEl.dataset.count || -1) !== snap.sw.laps.length) {
+          lapsEl.dataset.count = String(snap.sw.laps.length);
+          lapsEl.innerHTML = snap.sw.laps.map((l) =>
+            `<div class="lap-row"><span>Tur #${l.num}</span><span>+${Timers.formatMs(l.splitMs, true)}</span><strong>${Timers.formatMs(l.totalMs, true)}</strong></div>`
+          ).join('');
+        }
+
+        // Countdown UI
+        const cdDisp = $('cdDisplay');
+        cdDisp.textContent = snap.cd.formatted;
+        cdDisp.classList.toggle('is-finished', snap.cd.finished);
+        $('btnCdStartPause').textContent = snap.cd.running ? 'Duraklat' : 'Başlat';
+        const cdPill = $('cdStatePill');
+        cdPill.textContent = snap.cd.finished ? 'Süre Doldu!' : (snap.cd.running ? 'Çalışıyor' : 'Hazır');
+        cdPill.className = `timer-state-pill${snap.cd.finished ? ' finished' : (snap.cd.running ? ' running' : '')}`;
+
+        // Render 3 smart presets (2 most frequent + 1 last used) only when changed
+        const presets = snap.cd.presets || [];
+        const sig = presets.map((p) => `${p.kind}:${p.sec}:${p.count}`).join('|');
+        if (sig !== lastPresetsSig) {
+          lastPresetsSig = sig;
+          const wrap = $('cdSmartPresets');
+          if (wrap) {
+            wrap.innerHTML = '';
+            presets.forEach((p) => {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'btn btn-ghost btn-xs cd-preset';
+              btn.dataset.sec = String(p.sec);
+              btn.dataset.kind = p.kind;
+              btn.title = p.title;
+              btn.textContent = p.label;
+              btn.addEventListener('click', () => state.timerCtrl.cdSetDurationSeconds(p.sec));
+              wrap.appendChild(btn);
+            });
+          }
+        }
+
+        // Sync inputs only when lastInputSec changed and user isn't actively typing in them
+        const activeId = document.activeElement && document.activeElement.id;
+        const editingCd = ['cdInputH', 'cdInputM', 'cdInputS'].includes(activeId);
+        if (!editingCd && lastCdInputSynced !== snap.cd.lastInputSec) {
+          lastCdInputSynced = snap.cd.lastInputSec;
+          $('cdInputH').value = String(snap.cd.lastH);
+          $('cdInputM').value = String(snap.cd.lastM);
+          $('cdInputS').value = String(snap.cd.lastS);
+        }
+
+        // Live badge on mobile dock Timer tab
+        const dockBtn = $('dockTimerBtn');
+        if (dockBtn) {
+          if (snap.cd.running) {
+            dockBtn.textContent = `⏱️ ${snap.cd.compact}`;
+            dockBtn.classList.add('dock-btn-running');
+          } else if (snap.sw.running) {
+            dockBtn.textContent = `⏱️ ${snap.sw.compact}`;
+            dockBtn.classList.add('dock-btn-running');
+          } else {
+            dockBtn.textContent = '⏱️ Sayaç';
+            dockBtn.classList.remove('dock-btn-running');
+          }
+        }
+      },
+      onCountdownFinish: () => {
+        showToast('⏱️ Geri sayaç süresi doldu!');
+      }
+    });
+
+    $('btnSwStartPause').addEventListener('click', () => state.timerCtrl.swStartPause());
+    $('btnSwLap').addEventListener('click', () => state.timerCtrl.swLap());
+    $('btnSwReset').addEventListener('click', () => state.timerCtrl.swReset());
+
+    const applyCdInputs = () => {
+      const h = Math.max(0, Math.min(99, parseInt($('cdInputH').value, 10) || 0));
+      const m = Math.max(0, Math.min(59, parseInt($('cdInputM').value, 10) || 0));
+      const s = Math.max(0, Math.min(59, parseInt($('cdInputS').value, 10) || 0));
+      const total = h * 3600 + m * 60 + s;
+      if (total > 0) state.timerCtrl.cdSetDurationSeconds(total);
+    };
+    ['cdInputH', 'cdInputM', 'cdInputS'].forEach((id) => {
+      $(id).addEventListener('change', applyCdInputs);
+    });
+    $('btnCdStartPause').addEventListener('click', () => state.timerCtrl.cdStartPause());
+    $('btnCdReset').addEventListener('click', () => state.timerCtrl.cdReset());
   }
 
   /* Initialization */
@@ -1867,6 +2622,23 @@
     await Promise.all([refreshAllData(), refreshHistory()]);
     await initLogs();
     await refreshAllData();
+    initTimersUI();
+
+    // Check if opened via one-time offline Share Link (#share=...) on load OR hashchange
+    async function checkShareHash() {
+      if (window.location.hash && window.location.hash.startsWith('#share=')) {
+        const token = window.location.hash.slice('#share='.length);
+        try {
+          const pkg = await Importer.decodeShareToken(token);
+          history.replaceState(null, '', window.location.pathname + window.location.search);
+          openImportConflictModal(pkg);
+        } catch (err) {
+          showCmdOutput(`Paylaşım linki açılamadı: ${escapeHtml(err.message)}`, 'error');
+        }
+      }
+    }
+    window.addEventListener('hashchange', checkShareHash);
+    await checkShareHash();
 
     // Restore last known / manually set location (skip coarse >2km IP guesses)
     const savedLoc = loadSavedMyLocation();
@@ -2069,7 +2841,7 @@
       if (e.target === $('editPinModal')) closeEditPinModal();
     });
 
-    // Quick Export button on Lists toolbar (switches to Export tab pre-selected to active list)
+    // Quick Export, Clone List, Share List & Unified Import on Lists toolbar
     $('btnQuickExport').addEventListener('click', () => {
       renderExportListSelect();
       const sel = $('exportListSelect');
@@ -2077,6 +2849,27 @@
         sel.value = state.activeListFilter;
       }
       activateTab('backup');
+    });
+
+    $('btnCloneList').addEventListener('click', async () => {
+      if (state.activeListFilter === '__ALL__') return;
+      const existing = new Set(state.lists.map((l) => l.name.toLowerCase()));
+      const newName = suggestUniqueName(state.activeListFilter, existing);
+      const res = await DB.cloneList(state.activeListFilter, newName);
+      state.activeListFilter = res.name;
+      await refreshAllData();
+      showToast(`"${res.name}" listesi kopyalandı (${res.count} nokta)`);
+    });
+
+    $('btnShareList').addEventListener('click', () => {
+      if (state.activeListFilter === '__ALL__') return;
+      openShareModal('list', state.activeListFilter);
+    });
+
+    $('quickImportFileInput').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (file) await handleUnifiedImportFile(file);
     });
 
     // New List Form
@@ -2276,6 +3069,7 @@
       return { scope, base: `mevzi-${tag}-${dateStr}` };
     }
 
+    $('btnExportFullBackup').addEventListener('click', exportFullBackupPackage);
     $('btnExportKml').addEventListener('click', async () => {
       const { scope, base } = exportSlug();
       const kml = await DB.exportKml(Geo, scope);
@@ -2294,15 +3088,8 @@
     });
     $('importJsonInput').addEventListener('change', async (e) => {
       const file = e.target.files[0];
-      if (!file) return;
-      try {
-        const count = await DB.importJson(await file.text());
-        await refreshAllData();
-        showToast(`${count} nokta içe aktarıldı`);
-      } catch (err) {
-        showCmdOutput(`İçe aktarma hatası: ${escapeHtml(err.message)}`, 'error');
-      }
       e.target.value = '';
+      if (file) await handleUnifiedImportFile(file);
     });
 
     // Log Kaydı Controls
@@ -2425,6 +3212,130 @@
     });
 
     $('btnExportLogXlsx').addEventListener('click', exportActiveLogToExcel);
+
+    // Log Clone, Share, Dynamic Column & Header Meta wiring
+    $('btnCloneLog').addEventListener('click', async () => {
+      const log = getActiveLog();
+      if (!log) return;
+      const existing = new Set([...state.logs.map((l) => l.name.toLowerCase()), ...state.lists.map((l) => l.name.toLowerCase())]);
+      const newName = suggestUniqueName(log.name, existing);
+      const cloned = await DB.cloneLog(log, newName);
+      state.logs.unshift(cloned);
+      state.activeLogId = cloned.id;
+      await refreshAllData();
+      renderLogUI();
+      showToast(`Log kopyalandı: "${cloned.name}"`);
+    });
+
+    $('btnShareLog').addEventListener('click', () => {
+      const log = getActiveLog();
+      if (log) openShareModal('log', log);
+    });
+
+    $('btnOpenAddCol').addEventListener('click', () => openAddColumnModal(null));
+    $('btnCloseAddCol').addEventListener('click', () => $('addColModal').classList.add('hidden'));
+    $('btnCancelAddCol').addEventListener('click', () => $('addColModal').classList.add('hidden'));
+    $('addColModal').addEventListener('click', (e) => {
+      if (e.target === $('addColModal')) $('addColModal').classList.add('hidden');
+    });
+    $('addColForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const log = getActiveLog();
+      if (!log) return;
+      const label = $('newColNameInput').value.trim();
+      if (!label) return;
+      const afterKey = $('newColAfterSelect').value;
+      const cols = DB.normalizeLogColumns(log.columns);
+      const newCol = { key: `col_${Date.now()}_${Math.floor(Math.random() * 1000)}`, label, type: 'custom' };
+      if (afterKey === '__START__') {
+        cols.unshift(newCol);
+      } else {
+        const idx = cols.findIndex((c) => c.key === afterKey);
+        if (idx >= 0) cols.splice(idx + 1, 0, newCol);
+        else cols.push(newCol);
+      }
+      log.columns = cols;
+      await persistActiveLog(log);
+      $('addColModal').classList.add('hidden');
+      renderLogUI();
+      showToast(`"${label}" sütunu eklendi`);
+    });
+
+    $('logHeaderNoteInput').addEventListener('change', async () => {
+      const log = getActiveLog();
+      if (!log) return;
+      log.headerNote = $('logHeaderNoteInput').value.trim();
+      await persistActiveLog(log);
+    });
+
+    $('logHeaderFileInput').addEventListener('change', async (e) => {
+      const log = getActiveLog();
+      const files = [...(e.target.files || [])];
+      e.target.value = '';
+      if (!log || !files.length) return;
+      for (const file of files) {
+        const saved = await DB.saveAttachment({
+          name: file.name,
+          mime: file.type || 'application/octet-stream',
+          size: file.size,
+          blob: file
+        });
+        log.headerAttachments = log.headerAttachments || [];
+        log.headerAttachments.push({ ...saved, isImage: !!(file.type && file.type.startsWith('image/')) });
+      }
+      await persistActiveLog(log);
+      renderLogHeaderMeta(log);
+      showToast(`${files.length} üst bilgi eki eklendi`);
+    });
+
+    // Share Modal wiring
+    $('btnCloseShareModal').addEventListener('click', () => $('shareModal').classList.add('hidden'));
+    $('shareModal').addEventListener('click', (e) => {
+      if (e.target === $('shareModal')) $('shareModal').classList.add('hidden');
+    });
+    $('btnShareDownloadPkg').addEventListener('click', () => {
+      if (!state.pendingShare) return;
+      downloadFile(state.pendingShare.filename, JSON.stringify(state.pendingShare.fullPkg), 'application/json');
+      showToast(`Paket indirildi: ${state.pendingShare.filename}`);
+    });
+    $('btnShareNative').addEventListener('click', async () => {
+      if (!state.pendingShare) return;
+      try {
+        const file = new File([JSON.stringify(state.pendingShare.fullPkg)], state.pendingShare.filename, { type: 'application/json' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: state.pendingShare.fullPkg.name, files: [file] });
+        } else {
+          await navigator.share({ title: state.pendingShare.fullPkg.name, url: state.pendingShare.shareUrl });
+        }
+      } catch (_) {}
+    });
+    $('btnCopyShareLink').addEventListener('click', async () => {
+      const val = $('shareLinkInput').value;
+      if (!val || val.startsWith('(')) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast('Paylaşım linki kopyalandı');
+      } catch (_) {
+        $('shareLinkInput').select();
+        document.execCommand('copy');
+        showToast('Paylaşım linki kopyalandı');
+      }
+    });
+
+    // Conflict Resolution Modal wiring
+    $('btnCloseConflictModal').addEventListener('click', () => {
+      state.pendingImport = null;
+      $('conflictModal').classList.add('hidden');
+    });
+    $('conflictModal').addEventListener('click', (e) => {
+      if (e.target === $('conflictModal')) {
+        state.pendingImport = null;
+        $('conflictModal').classList.add('hidden');
+      }
+    });
+    $('btnConflictRename').addEventListener('click', () => applyPendingImport('rename'));
+    $('btnConflictMerge').addEventListener('click', () => applyPendingImport('merge'));
+    $('btnConflictOverwrite').addEventListener('click', () => applyPendingImport('overwrite'));
 
     // Help Modal
     $('btnHelp').addEventListener('click', () => $('helpModal').classList.remove('hidden'));

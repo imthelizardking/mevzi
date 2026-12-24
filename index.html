@@ -176,7 +176,13 @@
               <div id="listsBar" class="lists-bar"></div>
               <form id="newListForm" class="new-list-form">
                 <input type="text" id="newListInput" placeholder="Yeni liste adı..." maxlength="32">
-                <button type="submit" class="btn btn-secondary btn-xs">+ Liste Ekle</button>
+                <button type="submit" class="btn btn-secondary btn-xs">+ Liste</button>
+                <button type="button" class="btn btn-ghost btn-xs hidden" id="btnCloneList" title="Seçili listeyi kopyala">Kopyala</button>
+                <button type="button" class="btn btn-ghost btn-xs hidden" id="btnShareList" title="Seçili listeyi paylaş (paket / link)">Paylaş</button>
+                <label class="btn btn-ghost btn-xs file-btn" title="JSON, CSV, Google Maps KML/KMZ veya .mevzi paketi içe aktar">
+                  ⬆ İçe Aktar
+                  <input type="file" id="quickImportFileInput" accept=".json,.csv,.kml,.kmz,.mevzi,application/json,text/csv,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz" hidden>
+                </label>
                 <button type="button" class="btn btn-ghost btn-xs" id="btnQuickExport" title="Seçili listeyi KML / CSV / JSON dışa aktar">⬇ Dışa Aktar</button>
               </form>
             </div>
@@ -244,15 +250,16 @@
               <select id="exportListSelect" class="cep-select"></select>
             </div>
             <div class="backup-bar">
-              <button type="button" class="btn btn-primary btn-sm" id="btnExportKml">KML İndir (Google Maps / Earth)</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnExportFullBackup" title="Tüm listeler, tüm noktalar, tüm loglar ve tüm görsel/dosya eklerini tek taşınabilir .mevzi dosyası olarak indir">📦 Komple Yedek İndir (Her Şey)</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnExportKml">KML İndir (Google Maps / Earth)</button>
               <button type="button" class="btn btn-secondary btn-sm" id="btnExportCsv">CSV İndir (Google My Maps / Excel)</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="btnExportJson">JSON Yedek İndir</button>
-              <label class="btn btn-ghost btn-sm file-btn">
-                JSON Yedek Yükle
-                <input type="file" id="importJsonInput" accept="application/json,.json" hidden>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnExportJson">Liste JSON İndir</button>
+              <label class="btn btn-secondary btn-sm file-btn" title="Komple .mevzi yedeği, Mevzi JSON/CSV/KML veya Google Maps KML/KMZ yükle">
+                ⬆ İçe Aktar (Her Şey · JSON · CSV · KML · KMZ · .mevzi)
+                <input type="file" id="importJsonInput" accept=".json,.csv,.kml,.kmz,.mevzi,application/json,text/csv" hidden>
               </label>
             </div>
-            <p class="muted-note"><code>.kml</code> dosyası Google My Maps, Google Earth, ATAK ve OsmAnd ile doğrudan uyumludur. Veriler cihazda (<code>IndexedDB</code>) saklanır.</p>
+            <p class="muted-note"><strong>Komple Yedek (`.mevzi`)</strong> tüm listeleri, noktaları, logları ve dosya/görsel eklerini tek pakette indirir; başkası <code>⬆ İçe Aktar</code> ile kendi cihazına yükleyebilir.</p>
           </div>
         </section>
       </div>
@@ -288,11 +295,12 @@
             <button type="button" class="btn btn-primary btn-xs" id="btnMeasureDone">Bitir</button>
           </div>
         </div>
-        <!-- Mobile Drawer Dock -->
+        <!-- Mobile Drawer Dock (5 dedicated tabs incl. independent Timer tab) -->
         <div class="mobile-drawer-dock" id="mobileDrawerDock">
           <button type="button" class="dock-btn" data-open-drawer="drawerLeft">⌖ Ekle</button>
           <button type="button" class="dock-btn" data-open-drawer="drawerRight">📍 Nokta (<span id="dockPointsCount">0</span>)</button>
           <button type="button" class="dock-btn" data-open-drawer="drawerMeasure">📏 Hesap</button>
+          <button type="button" class="dock-btn" data-open-drawer="drawerTimers" id="dockTimerBtn">⏱️ Sayaç</button>
           <button type="button" class="dock-btn" data-open-drawer="drawerLogs">📋 Log</button>
         </div>
       </section>
@@ -408,6 +416,54 @@
         </section>
       </div>
 
+      <!-- Persistent Stopwatch & Countdown Timer (Desktop: compact panel | Mobile: dedicated Timer tab) -->
+      <div id="drawerTimers" class="mobile-drawer drawer-bottom" aria-label="Kronometre ve Geri Sayaç">
+        <div class="drawer-mobile-head">
+          <strong>⏱️ Kronometre &amp; Geri Sayaç</strong>
+          <button type="button" class="btn btn-ghost btn-xs drawer-close-btn">✕ Harita</button>
+        </div>
+
+        <section class="panel timers-panel" id="panelTimers">
+          <div class="timers-grid">
+            <!-- Stopwatch -->
+            <div class="timer-card">
+              <div class="timer-card-head">
+                <h3>Kronometre</h3>
+                <span class="timer-state-pill" id="swStatePill">Hazır</span>
+              </div>
+              <div class="timer-readout" id="swDisplay">00:00:00.0</div>
+              <div class="timer-controls">
+                <button type="button" class="btn btn-primary btn-sm" id="btnSwStartPause">Başlat</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnSwLap">Tur</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnSwReset">Sıfırla</button>
+              </div>
+              <div id="swLapsList" class="laps-list"></div>
+            </div>
+
+            <!-- Countdown Timer -->
+            <div class="timer-card">
+              <div class="timer-card-head">
+                <h3>Geri Sayaç</h3>
+                <span class="timer-state-pill" id="cdStatePill">Hazır</span>
+              </div>
+              <div class="timer-readout" id="cdDisplay">00:05:00</div>
+              <div class="cd-inputs-row">
+                <label class="cd-num-box"><span>Sa</span><input type="number" id="cdInputH" min="0" max="99" value="0"></label>
+                <span class="cd-colon">:</span>
+                <label class="cd-num-box"><span>Dk</span><input type="number" id="cdInputM" min="0" max="59" value="5"></label>
+                <span class="cd-colon">:</span>
+                <label class="cd-num-box"><span>Sn</span><input type="number" id="cdInputS" min="0" max="59" value="0"></label>
+                <div class="cd-presets" id="cdSmartPresets" title="2 En Sık Kullanılan (★) + 1 Son Kullanılan (↺)"></div>
+              </div>
+              <div class="timer-controls">
+                <button type="button" class="btn btn-primary btn-sm" id="btnCdStartPause">Başlat</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnCdReset">Sıfırla (Son Değer)</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
       <!-- Bottom Full-Width Section on Desktop | Slide-Over Drawer on Mobile: Log Kaydı -->
       <div id="drawerLogs" class="mobile-drawer drawer-bottom" aria-label="Log Kaydı">
         <div class="drawer-mobile-head">
@@ -424,32 +480,30 @@
             </div>
             <div class="log-header-actions">
               <button type="button" class="btn btn-secondary btn-xs" id="btnNewLog">+ Yeni Log</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnCloneLog" title="Aktif logu ve listesini kopyala">Kopyala</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnShareLog" title="Bu logu ekleriyle birlikte paylaş">Paylaş</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnOpenAddCol" title="İstediğin iki sütun arasına yeni sütun ekle">+ Sütun</button>
               <button type="button" class="btn btn-ghost btn-xs" id="btnShowLogList" title="Bu logun listesini Noktalar ve Haritada göster">Listede Göster</button>
-              <button type="button" class="btn btn-primary btn-xs" id="btnExportLogXlsx">📊 Excel İndir (.xlsx)</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btnExportLogXlsx">📊 Excel (.xlsx)</button>
               <button type="button" class="btn btn-danger btn-xs" id="btnDeleteLog" title="Aktif logu sil">Sil</button>
+            </div>
+          </div>
+
+          <!-- Compact Log Header Meta (Text note + click-to-open files/images, no thumbnails) -->
+          <div class="log-meta-box">
+            <textarea id="logHeaderNoteInput" class="log-meta-note" rows="1" placeholder="Log üst bilgisi / genel notlar (hava durumu, personel, görev özeti vb.)..."></textarea>
+            <div class="log-meta-atts">
+              <label class="log-att-add" title="Üst bilgiye görsel veya dosya ekle (önizlemesiz, tıklayınca açılır)">
+                📎 Üst Bilgi Eki
+                <input type="file" id="logHeaderFileInput" multiple hidden>
+              </label>
+              <div id="logHeaderAttList" class="log-meta-att-list"></div>
             </div>
           </div>
 
           <div class="log-table-wrap">
             <table class="log-table" id="logTable">
-              <thead>
-                <tr>
-                  <th style="width:90px">Tarih</th>
-                  <th style="width:62px">Saat</th>
-                  <th style="width:66px">Kayıt No</th>
-                  <th style="min-width:95px">Senaryo</th>
-                  <th style="width:66px">Hız</th>
-                  <th style="width:72px">B.H.</th>
-                  <th style="min-width:90px">Sistem</th>
-                  <th style="min-width:100px">Konfigürasyon</th>
-                  <th style="min-width:165px">Nokta UTM</th>
-                  <th style="min-width:150px">Nokta DD</th>
-                  <th style="min-width:120px">Önce Notlar</th>
-                  <th style="min-width:120px">Sonra Notlar</th>
-                  <th style="min-width:140px">Görsel / Dosya</th>
-                  <th style="width:54px"></th>
-                </tr>
-              </thead>
+              <thead id="logTableHead"></thead>
               <tbody id="logTableBody"></tbody>
             </table>
           </div>
@@ -515,6 +569,82 @@
     </div>
   </div>
 
+  <!-- Dynamic Add Column Modal -->
+  <div id="addColModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card edit-modal-card">
+      <div class="modal-head">
+        <h3>Yeni Log Sütunu Ekle</h3>
+        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseAddCol">Kapat</button>
+      </div>
+      <form id="addColForm" class="edit-pin-form">
+        <label class="field-lbl">
+          <span>Sütun Adı</span>
+          <input type="text" id="newColNameInput" placeholder="ör. Rüzgar, Sıcaklık, Açı..." maxlength="32" required>
+        </label>
+        <label class="field-lbl">
+          <span>Konum (Hangi sütundan sonra eklensin?)</span>
+          <select id="newColAfterSelect"></select>
+        </label>
+        <div class="edit-pin-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Sütunu Ekle</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnCancelAddCol">İptal</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Share Package / Link Modal -->
+  <div id="shareModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card edit-modal-card">
+      <div class="modal-head">
+        <h3 id="shareModalTitle">Paylaş</h3>
+        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseShareModal">Kapat</button>
+      </div>
+      <div class="share-modal-body">
+        <p id="shareModalSummary" class="muted-note"></p>
+        <div class="share-block">
+          <strong>1. Tek-Seferlik Paket Dosyası (<code>.mevzi</code>)</strong>
+          <small class="muted-note">Tüm görsel/dosya ekleri ve koordinatlarla birlikte tek dosya. Karşı taraf <code>⬆ İçe Aktar</code> ile açar.</small>
+          <div class="edit-pin-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btnShareDownloadPkg">📦 .mevzi Paketi İndir</button>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btnShareNative">📤 Cihazla Paylaş</button>
+          </div>
+        </div>
+        <div class="share-block">
+          <strong>2. Tek-Seferlik Paylaşım Linki (Sunucusuz)</strong>
+          <small id="shareLinkNote" class="muted-note">Metin, koordinat ve satırlar URL içine sıkıştırılır (sunucuya gitmez). Büyük görsel/dosya ekleri için yukarıdaki <code>.mevzi</code> paketini kullanın.</small>
+          <div class="pin-row">
+            <input type="text" id="shareLinkInput" readonly spellcheck="false">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCopyShareLink">Linki Kopyala</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import / Share Conflict Resolution Modal -->
+  <div id="conflictModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card edit-modal-card">
+      <div class="modal-head">
+        <h3 id="conflictModalTitle">İçe Aktarma &amp; Çakışma Yönetimi</h3>
+        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseConflictModal">İptal</button>
+      </div>
+      <div class="share-modal-body">
+        <p id="conflictModalDesc" class="muted-note"></p>
+        <label class="field-lbl">
+          <span>Hedef Liste / Log Adı</span>
+          <input type="text" id="conflictTargetName" maxlength="48">
+        </label>
+        <div id="conflictWarnBox" class="coord-note hidden"></div>
+        <div class="conflict-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnConflictRename">Yeni İsimle Ekle</button>
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="btnConflictMerge">Mevcutla Birleştir</button>
+          <button type="button" class="btn btn-danger btn-sm hidden" id="btnConflictOverwrite">Üzerine Yaz</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Attachment Image Preview Modal -->
   <div id="imgPreviewModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card img-modal-card">
@@ -562,6 +692,8 @@
   <script src="./assets/tesseract/tesseract.min.js"></script>
   <script src="./js/geo.js"></script>
   <script src="./js/xlsx.js"></script>
+  <script src="./js/importer.js"></script>
+  <script src="./js/timers.js"></script>
   <script src="./js/db.js"></script>
   <script src="./js/nlp.js"></script>
   <script src="./js/ocr.js"></script>

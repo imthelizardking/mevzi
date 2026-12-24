@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mevzi-offline-v22';
+const CACHE_NAME = 'mevzi-offline-v24';
 const ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,8 @@ const ASSETS = [
   './css/style.css',
   './js/geo.js',
   './js/xlsx.js',
+  './js/importer.js',
+  './js/timers.js',
   './js/db.js',
   './js/nlp.js',
   './js/ocr.js',

@@ -2080,3 +2080,47 @@ body.embed-mode .topbar { padding: 6px 10px; }
   .record-item { flex-wrap: wrap; gap: 6px; }
   .record-actions { width: 100%; justify-content: flex-end; }
 }
+
+/* Executive Summary Modal */
+.summary-modal-card {
+  width: min(94vw, 660px);
+}
+
+.summary-modal-body {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.summary-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.summary-mode-group {
+  display: flex;
+  gap: 6px;
+}
+
+.summary-textarea {
+  width: 100%;
+  min-height: 175px;
+  background: #0b131b;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  resize: vertical;
+}
+
+.summary-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}

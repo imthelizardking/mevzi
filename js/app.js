@@ -8,6 +8,7 @@
   const XLSX = window.MevziXLSX;
   const Importer = window.MevziImporter;
   const Timers = window.MevziTimers;
+  const Summarizer = window.MevziSummarizer;
   const DB = window.MevziDB;
   const NLP = window.MevziNLP;
   const OCR = window.MevziOCR;
@@ -3230,6 +3231,67 @@
     $('btnShareLog').addEventListener('click', () => {
       const log = getActiveLog();
       if (log) openShareModal('log', log);
+    });
+
+    // Executive Log Summary Modal (active log only, 100% offline)
+    let summaryDetailMode = 'normal';
+    function renderActiveLogSummary() {
+      const log = getActiveLog();
+      if (!log || !Summarizer) return;
+      const res = Summarizer.summarizeLog(log, { detail: summaryDetailMode });
+      $('summaryModalTitle').textContent = res.title;
+      $('summaryOutputText').value = res.text;
+      const st = res.stats || {};
+      const badgeParts = [`${st.sentenceCount || 0} cümle`, `${st.totalRows || 0} kayıt`];
+      if (st.issueCount) badgeParts.push(`${st.issueCount} bulgu`);
+      if (st.abortCount) badgeParts.push(`${st.abortCount} iptal`);
+      $('summaryStatsBadge').textContent = badgeParts.join(' · ');
+      document.querySelectorAll('.summary-mode-btn').forEach((btn) => {
+        const active = btn.dataset.detail === summaryDetailMode;
+        btn.classList.toggle('active', active);
+        btn.classList.toggle('btn-primary', active);
+        btn.classList.toggle('btn-ghost', !active);
+      });
+      const shareBtn = $('btnShareSummary');
+      if (shareBtn) shareBtn.classList.toggle('hidden', typeof navigator.share !== 'function');
+    }
+
+    $('btnSummarizeLog').addEventListener('click', () => {
+      renderActiveLogSummary();
+      $('summaryModal').classList.remove('hidden');
+    });
+    $('btnCloseSummaryModal').addEventListener('click', () => $('summaryModal').classList.add('hidden'));
+    $('summaryModal').addEventListener('click', (e) => {
+      if (e.target === $('summaryModal')) $('summaryModal').classList.add('hidden');
+    });
+    document.querySelectorAll('.summary-mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        summaryDetailMode = btn.dataset.detail || 'normal';
+        renderActiveLogSummary();
+      });
+    });
+    $('btnRegenerateSummary').addEventListener('click', () => {
+      renderActiveLogSummary();
+      showToast('Özet güncellendi');
+    });
+    $('btnCopySummary').addEventListener('click', async () => {
+      const val = $('summaryOutputText').value.trim();
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast('Yönetici özeti kopyalandı');
+      } catch (_) {
+        $('summaryOutputText').select();
+        document.execCommand('copy');
+        showToast('Yönetici özeti kopyalandı');
+      }
+    });
+    $('btnShareSummary').addEventListener('click', async () => {
+      const text = $('summaryOutputText').value.trim();
+      if (!text || typeof navigator.share !== 'function') return;
+      try {
+        await navigator.share({ title: $('summaryModalTitle').textContent, text });
+      } catch (_) {}
     });
 
     $('btnOpenAddCol').addEventListener('click', () => openAddColumnModal(null));

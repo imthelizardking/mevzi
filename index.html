@@ -2,6 +2,7 @@
 <html lang="tr">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#0b1219">
   <meta name="description" content="mevzi — Koordinat Dönüştürücü, Foto OCR, Çoklu Liste, CEP50 ve Taktik Grid Harita">
@@ -482,6 +483,7 @@
               <button type="button" class="btn btn-secondary btn-xs" id="btnNewLog">+ Yeni Log</button>
               <button type="button" class="btn btn-ghost btn-xs" id="btnCloneLog" title="Aktif logu ve listesini kopyala">Kopyala</button>
               <button type="button" class="btn btn-ghost btn-xs" id="btnShareLog" title="Bu logu ekleriyle birlikte paylaş">Paylaş</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btnSummarizeLog" title="Aktif logdan 5–10 cümlelik yönetici özeti üret">📝 Özet</button>
               <button type="button" class="btn btn-ghost btn-xs" id="btnOpenAddCol" title="İstediğin iki sütun arasına yeni sütun ekle">+ Sütun</button>
               <button type="button" class="btn btn-ghost btn-xs" id="btnShowLogList" title="Bu logun listesini Noktalar ve Haritada göster">Listede Göster</button>
               <button type="button" class="btn btn-primary btn-xs" id="btnExportLogXlsx">📊 Excel (.xlsx)</button>
@@ -645,6 +647,31 @@
     </div>
   </div>
 
+  <!-- Executive Log Summary Modal -->
+  <div id="summaryModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card summary-modal-card">
+      <div class="modal-head">
+        <h3 id="summaryModalTitle">Yönetici Özeti</h3>
+        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseSummaryModal">Kapat</button>
+      </div>
+      <div class="summary-modal-body">
+        <div class="summary-toolbar">
+          <div class="summary-mode-group">
+            <button type="button" class="btn btn-primary btn-xs summary-mode-btn active" data-detail="normal">Detaylı (6–10 cümle)</button>
+            <button type="button" class="btn btn-ghost btn-xs summary-mode-btn" data-detail="short">Kısa (4–6 cümle)</button>
+          </div>
+          <span id="summaryStatsBadge" class="muted-note"></span>
+        </div>
+        <textarea id="summaryOutputText" class="summary-textarea" rows="8" spellcheck="false"></textarea>
+        <div class="edit-pin-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnCopySummary">📋 Özeti Kopyala</button>
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="btnShareSummary">📤 Paylaş</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnRegenerateSummary">↻ Yeniden Üret</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Attachment Image Preview Modal -->
   <div id="imgPreviewModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card img-modal-card">
@@ -694,6 +721,7 @@
   <script src="./js/xlsx.js"></script>
   <script src="./js/importer.js"></script>
   <script src="./js/timers.js"></script>
+  <script src="./js/summarizer.js"></script>
   <script src="./js/db.js"></script>
   <script src="./js/nlp.js"></script>
   <script src="./js/ocr.js"></script>
